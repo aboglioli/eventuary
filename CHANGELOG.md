@@ -6,6 +6,12 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
+First stable release of the 0.3 line. It is `0.3.0-rc.7` promoted without code
+changes; the entries of the release candidates below describe what 0.3.0 adds
+over 0.2.0.
+
 ## [0.3.0-rc.7] - 2026-11-17
 
 ### Added
