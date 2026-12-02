@@ -9,7 +9,7 @@ local filesystem, SQLite, PostgreSQL, AWS (SQS, SNS), and Apache Kafka. Everythi
 available through the `eventuary` umbrella crate, with backends enabled by Cargo
 features.
 
-> **Status:** `0.2.0` stable; `0.3.0-rc.7` pre-release.
+> **Status:** `0.3.0` stable.
 
 Eventuary is a library you embed in your application. It is not a server, broker,
 daemon, or transport runtime.
@@ -21,7 +21,7 @@ features they need. No backend is enabled by default.
 
 ```toml
 [dependencies]
-eventuary = { version = "0.3.0-rc.7", features = ["postgres"] }
+eventuary = { version = "0.3.0", features = ["postgres"] }
 ```
 
 Eventuary requires **Rust 1.89** or newer: `eventuary-fs` locks partitions with
@@ -444,7 +444,7 @@ serialization happens.
 
 ```toml
 [dependencies]
-eventuary = { version = "0.3.0-rc.7", features = ["memory"] }
+eventuary = { version = "0.3.0", features = ["memory"] }
 ```
 
 ```rust
@@ -1489,7 +1489,7 @@ Release procedure:
 # 2. Run `cargo check` so Cargo.lock records the new version.
 # 3. Commit and push the version bump.
 # 4. Create and publish a GitHub Release targeting main.
-#    Use tag v0.3.0-rc.7 and title v0.3.0-rc.7.
+#    Use tag v0.3.0 and title v0.3.0.
 #    For a pre-release, tick "Set as a pre-release"; the workflow listens on
 #    `published`, which fires for pre-releases too.
 # 5. The publish workflow runs automatically from the release event.
