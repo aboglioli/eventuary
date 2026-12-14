@@ -802,6 +802,12 @@ Columns follow one order in every table: identity and keys first, then the conte
 ### postgres
 
 - `sqlx` with `runtime-tokio`. `pgvector` not required (that's an orchy concern).
+- `PgWriter::write_all_with` inserts a chunk of up to 1,000 events with one
+  `unnest` statement (one array per column, so the parameter count is constant
+  and the plan is cached), ordered by array position so `sequence` follows the
+  slice. All chunks run in the transaction or savepoint `Acquire::begin` opens,
+  so a batch is all or nothing. `COPY` was not used: it reports no per-row error
+  and does not compose with a caller's savepoint through `sqlx::Acquire`.
 - `PgReader` is a source reader over the configured events relation. It
   returns `Message<PgCursorAcker, PgCursor>` and only tracks cursor
   progress in memory for the active stream. `fetch_batch` pushes the
