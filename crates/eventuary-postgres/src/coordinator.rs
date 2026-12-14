@@ -45,10 +45,20 @@ CREATE INDEX IF NOT EXISTS idx_event_stream_partitions_group_stream_count
 ON {partitions} (consumer_group_id, stream_id, partition_count, partition_id);
 "#;
 
-const PARTITION_COORDINATOR_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: PARTITION_COORDINATOR_0001_INIT_SQL,
-}];
+const PARTITION_COORDINATOR_0002_CHECKPOINT_TX_ID_SQL: &str = r#"
+ALTER TABLE {partitions} ADD COLUMN IF NOT EXISTS checkpoint_tx_id BIGINT NOT NULL DEFAULT 0;
+"#;
+
+const PARTITION_COORDINATOR_MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "0001_init",
+        sql: PARTITION_COORDINATOR_0001_INIT_SQL,
+    },
+    Migration {
+        name: "0002_checkpoint_tx_id",
+        sql: PARTITION_COORDINATOR_0002_CHECKPOINT_TX_ID_SQL,
+    },
+];
 
 #[derive(Debug, Clone)]
 pub struct PgPartitionCoordinatorConfig {
@@ -245,6 +255,7 @@ impl PartitionCoordinator<PgCursor> for PgPartitionCoordinator {
              RETURNING owner_id, \
                        to_char(lease_until AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS lease_until_text, \
                        generation, \
+                       checkpoint_tx_id, \
                        checkpoint_sequence",
             partitions = self.partitions_relation
         );
@@ -293,14 +304,18 @@ impl PartitionCoordinator<PgCursor> for PgPartitionCoordinator {
                 let lease_until_text: String = r.get("lease_until_text");
                 let returned_lease_until = parse_lease_until(&lease_until_text)?;
                 let generation: i64 = r.get("generation");
+                let checkpoint_tx_id: i64 = r.get("checkpoint_tx_id");
                 let checkpoint_sequence: i64 = r.get("checkpoint_sequence");
                 Ok(Some(PartitionLease {
                     scope: scope.clone(),
                     owner_id: owner_id.clone(),
                     partition,
                     generation: Generation::from_i64(generation),
-                    checkpoint_cursor: (checkpoint_sequence > 0)
-                        .then_some(PgCursor::new(checkpoint_sequence, partition)),
+                    checkpoint_cursor: (checkpoint_sequence > 0).then_some(PgCursor::new(
+                        checkpoint_tx_id,
+                        checkpoint_sequence,
+                        partition,
+                    )),
                     lease_until: returned_lease_until,
                 }))
             }
@@ -395,17 +410,16 @@ impl PartitionCoordinator<PgCursor> for PgPartitionCoordinator {
         let partition_id_i64 = lease.partition.id() as i64;
         let partition_count_i64 = lease.partition.count() as i64;
         let generation = lease.generation.get();
-        let sequence = cursor.sequence;
         let sql = format!(
             "UPDATE {partitions} \
-             SET checkpoint_sequence = $6 \
+             SET checkpoint_tx_id = $6, checkpoint_sequence = $8 \
              WHERE consumer_group_id = $1 \
                AND stream_id = $2 \
                AND partition_id = $3 \
                AND owner_id = $4 \
                AND generation = $5 \
                AND partition_count = $7 \
-               AND $6 > {partitions}.checkpoint_sequence",
+               AND ($6, $8) > ({partitions}.checkpoint_tx_id, {partitions}.checkpoint_sequence)",
             partitions = self.partitions_relation
         );
         let result = sqlx::query(AssertSqlSafe(sql))
@@ -414,8 +428,9 @@ impl PartitionCoordinator<PgCursor> for PgPartitionCoordinator {
             .bind(partition_id_i64)
             .bind(lease.owner_id.as_str())
             .bind(generation)
-            .bind(sequence)
+            .bind(cursor.tx_id)
             .bind(partition_count_i64)
+            .bind(cursor.sequence)
             .execute(&self.pool)
             .await
             .map_err(store)?;

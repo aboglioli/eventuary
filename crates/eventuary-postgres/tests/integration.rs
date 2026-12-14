@@ -494,7 +494,7 @@ async fn namespace_filter() {
 fn _cursor_type_uses_pg_cursor() {
     use std::num::NonZeroU32;
     let partition = eventuary_core::Partition::new(0, NonZeroU32::new(1).unwrap()).unwrap();
-    let _: PgCursor = PgCursor::new(1, partition);
+    let _: PgCursor = PgCursor::new(0, 1, partition);
 }
 
 #[tokio::test]

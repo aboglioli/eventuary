@@ -1304,7 +1304,8 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
 
 - Uses `rusqlite` with the bundled SQLite feature.
 - Runs blocking database work in `tokio::task::spawn_blocking`.
-- `SqliteReader` polls the configured events relation by sequence.
+- `SqliteReader` polls the configured events relation by sequence. A SQLite
+  database has one writer at a time, so commit order is sequence order.
 - `SqliteCursorAcker` tracks active stream cursor progress in memory.
 - `SqliteCheckpointStore<C>` persists full cursor JSON keyed by consumer group,
   stream id, and cursor id.
@@ -1315,12 +1316,23 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
 ### postgres
 
 - Uses `sqlx` with `runtime-tokio` and Postgres support.
-- `PgReader` polls the configured events relation by sequence and pushes
-  organization, namespace, topic, `EventFilter::keys` and `EventFilter::metadata`
-  into the `WHERE` clause. The event log schema carries
-  `idx_events_org_namespace_key_sequence` for keyed reads; `prepare_schema`
-  creates it with `CREATE INDEX IF NOT EXISTS`, which blocks writes while it
-  builds on an existing large table.
+- `PgReader` polls the configured events relation in `(tx_id, sequence)` order
+  and pushes organization, namespace, topic, `EventFilter::keys` and
+  `EventFilter::metadata` into the `WHERE` clause. `tx_id` is the id of the
+  transaction that wrote the row, and the reader only returns rows whose
+  transaction has finished, so a row that commits late is never skipped. The
+  event log schema carries `idx_events_org_namespace_key_tx_sequence` for keyed
+  reads; `prepare_schema` creates the indexes with `CREATE INDEX IF NOT EXISTS`,
+  which blocks writes while they build on an existing large table.
+- Because the horizon is the oldest transaction still running in the whole
+  database cluster, a long-running or `idle in transaction` session anywhere
+  delays every reader until it ends. Keep the event log on a database without
+  long transactions and set `idle_in_transaction_session_timeout`.
+- A `PgCursor` stored by an earlier release has no `tx_id` and reads back as
+  transaction `0`, which sorts before every row written since the upgrade, so
+  its checkpoint resumes exactly where it stopped. Stop readers of the earlier
+  release before upgrading: they would store sequence-only cursors that read
+  back as transaction `0` and replay everything written since.
 - `PgStartResolver` resolves a subscription's initial position for
   `SeedingCheckpointReader`.
 - `PgCursorAcker` tracks active stream cursor progress in memory.
