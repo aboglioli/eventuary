@@ -44,6 +44,47 @@ const EVENT_LOG_0002_KEY_INDEX_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_events_org_namespace_key_sequence ON {events} (organization, namespace, event_key, sequence);
 "#;
 
+const EVENT_LOG_0003_TRANSACTION_ORDER_SQL: &str = r#"
+ALTER TABLE {events} ADD COLUMN IF NOT EXISTS tx_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE {events} ALTER COLUMN tx_id SET DEFAULT (pg_current_xact_id()::text::bigint);
+
+CREATE INDEX IF NOT EXISTS idx_events_tx_sequence ON {events} (tx_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_events_org_tx_sequence ON {events} (organization, tx_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_events_org_topic_tx_sequence ON {events} (organization, topic, tx_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_events_org_namespace_tx_sequence ON {events} (organization, namespace, tx_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_events_org_namespace_key_tx_sequence ON {events} (organization, namespace, event_key, tx_id, sequence);
+
+CREATE INDEX IF NOT EXISTS idx_events_partition_count_id_tx_sequence
+ON {events} (partition_count, partition_id, tx_id, sequence)
+WHERE partition_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_events_org_ns_partition_count_id_tx_sequence
+ON {events} (organization, namespace, partition_count, partition_id, tx_id, sequence)
+WHERE partition_id IS NOT NULL;
+
+DO $$
+DECLARE
+    obsolete regclass;
+BEGIN
+    FOR obsolete IN
+        SELECT i.indexrelid::regclass
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE i.indrelid = '{events}'::regclass
+          AND c.relname IN (
+              'idx_events_org_sequence',
+              'idx_events_org_topic_sequence',
+              'idx_events_org_namespace_sequence',
+              'idx_events_org_namespace_key_sequence',
+              'idx_events_partition_count_id_sequence',
+              'idx_events_org_ns_partition_count_id_sequence'
+          )
+    LOOP
+        EXECUTE format('DROP INDEX %s', obsolete);
+    END LOOP;
+END $$;
+"#;
+
 const EVENT_LOG_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "0001_init",
@@ -52,6 +93,10 @@ const EVENT_LOG_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "0002_key_index",
         sql: EVENT_LOG_0002_KEY_INDEX_SQL,
+    },
+    Migration {
+        name: "0003_transaction_order",
+        sql: EVENT_LOG_0003_TRANSACTION_ORDER_SQL,
     },
 ];
 

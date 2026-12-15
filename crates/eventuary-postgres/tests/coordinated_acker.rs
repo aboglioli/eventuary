@@ -69,10 +69,10 @@ async fn acker_ack_advances_checkpoint() {
         .expect("claim succeeded");
 
     let acker = PgCoordinatedAcker::new(
-        PgCursorAcker::dummy(50),
+        PgCursorAcker::dummy(0, 50),
         Arc::clone(&coord_arc),
         lease,
-        PgCursor::new(50, partition(7)),
+        PgCursor::new(0, 50, partition(7)),
     );
 
     acker.ack().await.unwrap();
@@ -122,10 +122,10 @@ async fn acker_ack_fails_after_partition_taken_over() {
         .expect("owner b takes over");
 
     let stale_acker = PgCoordinatedAcker::new(
-        PgCursorAcker::dummy(50),
+        PgCursorAcker::dummy(0, 50),
         Arc::clone(&coord_arc),
         lease_a,
-        PgCursor::new(50, partition(7)),
+        PgCursor::new(0, 50, partition(7)),
     );
 
     let err = stale_acker.ack().await.unwrap_err();
@@ -150,10 +150,10 @@ async fn acker_nack_does_not_touch_checkpoint() {
         .expect("claim succeeded");
 
     let acker = PgCoordinatedAcker::new(
-        PgCursorAcker::dummy(100),
+        PgCursorAcker::dummy(0, 100),
         Arc::clone(&coord_arc),
         lease,
-        PgCursor::new(100, partition(7)),
+        PgCursor::new(0, 100, partition(7)),
     );
 
     acker.nack().await.unwrap();

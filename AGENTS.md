@@ -809,7 +809,17 @@ Columns follow one order in every table: identity and keys first, then the conte
   `EventFilter::metadata` (`metadata @> jsonb`, subset containment) into SQL
   and the reader still runs `EventFilter::matches` on what it gets, so SQL and
   Rust semantics cannot drift apart silently. Migration `0002_key_index` adds
-  `idx_events_org_namespace_key_sequence`.
+  `idx_events_org_namespace_key_sequence`; migration `0003_transaction_order`
+  adds `tx_id` and replaces the sequence-ordered indexes with `(tx_id,
+  sequence)` ones.
+- `PgReader` orders and resumes by `(tx_id, sequence)` and only returns rows
+  with `tx_id` below `pg_snapshot_xmin(pg_current_snapshot())`. `tx_id` is
+  `pg_current_xact_id()` of the writing top-level transaction, stamped by a
+  column default, so `PgWriter` and a caller's own `INSERT` get it alike. A
+  `PgCursor` is `{ tx_id, sequence, partition }`; a stored cursor without
+  `tx_id` deserializes as transaction `0`. Delivery order is commit-compatible,
+  not sequence order, and the horizon is cluster-wide: a long transaction
+  anywhere delays every reader.
 - `PgStartResolver` reuses the reader's `resolve_initial_position` for
   `SeedingCheckpointReader`.
 - `PgCheckpointStore<C>` owns the configured offsets relation and
@@ -1549,6 +1559,20 @@ Worth knowing when changing the codebase:
   something the caller already knew. The cache is raised only after the store accepts the
   write, so a failed save cannot leave the reader dropping the redelivery of an event it
   never recorded.
+- **A Postgres reader's cursor is `(tx_id, sequence)`, not `sequence`.** A sequence
+  value is taken when a row is inserted but the row is visible only when its
+  transaction commits, so a reader that trusts `sequence > cursor` steps over a
+  row that commits late, and a checkpoint stores the position past it. Rolled
+  back transactions leave permanent holes, so waiting for a missing number cannot
+  decide; an advisory lock around each write serializes every writer and does
+  not cover an `INSERT` made outside the writer. A row whose `tx_id` is below the
+  oldest running transaction can no longer change visibility, and any row that
+  appears later has a higher id, so ordering by `(tx_id, sequence)` and reading
+  only below that horizon leaves no unseen row behind the cursor. Rows written
+  before the migration have `tx_id = 0` and keep their sequence order, which is
+  also why a cursor without `tx_id` can be read as transaction `0`. The partition
+  coordinator stores `checkpoint_tx_id` beside `checkpoint_sequence` for the same
+  reason. SQLite is unaffected: it has one writer, so rowid order is commit order.
 - **A checkpoint only moves forward, in every backend.** Postgres and SQLite enforce it
   in the upsert (`WHERE cursor_order < EXCLUDED.cursor_order`); `FsCheckpointStore`
   compares `Cursor::order_key` under the key's `FileLock` before writing. A store that

@@ -33,16 +33,23 @@ use crate::relation::PgRelationName;
     Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub struct PgCursor {
+    #[serde(default)]
+    pub tx_id: i64,
     pub sequence: i64,
     pub partition: Partition,
 }
 
 impl PgCursor {
-    pub fn new(sequence: i64, partition: Partition) -> Self {
+    pub fn new(tx_id: i64, sequence: i64, partition: Partition) -> Self {
         Self {
+            tx_id,
             sequence,
             partition,
         }
+    }
+
+    pub fn tx_id(&self) -> i64 {
+        self.tx_id
     }
 
     pub fn sequence(&self) -> i64 {
@@ -56,9 +63,39 @@ impl PgCursor {
 
 impl Cursor for PgCursor {
     fn order_key(&self) -> CursorOrder {
-        CursorOrder::from_i64(self.sequence)
+        StreamPosition::new(self.tx_id, self.sequence).order()
     }
 }
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+struct StreamPosition {
+    tx_id: i64,
+    sequence: i64,
+}
+
+impl StreamPosition {
+    const BEFORE_FIRST: Self = Self {
+        tx_id: -1,
+        sequence: 0,
+    };
+
+    fn new(tx_id: i64, sequence: i64) -> Self {
+        Self { tx_id, sequence }
+    }
+
+    fn of(cursor: &PgCursor) -> Self {
+        Self::new(cursor.tx_id, cursor.sequence)
+    }
+
+    fn order(self) -> CursorOrder {
+        let mut bytes = Vec::with_capacity(16);
+        bytes.extend_from_slice(CursorOrder::from_i64(self.tx_id).as_bytes());
+        bytes.extend_from_slice(CursorOrder::from_i64(self.sequence).as_bytes());
+        CursorOrder::from_bytes(bytes)
+    }
+}
+
+const SAFE_TX_HORIZON_SQL: &str = "pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
 
 impl HasPartition for PgCursor {
     fn partition(&self) -> Partition {
@@ -138,24 +175,24 @@ impl Default for PgReaderConfig {
 pub struct PgCursorAcker {
     state: Arc<Mutex<CursorState>>,
     notify: Arc<Notify>,
-    sequence: i64,
+    position: StreamPosition,
 }
 
 struct CursorState {
-    last_acked: i64,
+    last_acked: StreamPosition,
     pending_nack: bool,
 }
 
 impl PgCursorAcker {
     #[doc(hidden)]
-    pub fn dummy(sequence: i64) -> Self {
+    pub fn dummy(tx_id: i64, sequence: i64) -> Self {
         Self {
             state: Arc::new(Mutex::new(CursorState {
-                last_acked: 0,
+                last_acked: StreamPosition::BEFORE_FIRST,
                 pending_nack: false,
             })),
             notify: Arc::new(Notify::new()),
-            sequence,
+            position: StreamPosition::new(tx_id, sequence),
         }
     }
 }
@@ -163,8 +200,8 @@ impl PgCursorAcker {
 impl Acker for PgCursorAcker {
     async fn ack(&self) -> Result<()> {
         let mut state = self.state.lock().await;
-        if self.sequence > state.last_acked {
-            state.last_acked = self.sequence;
+        if self.position > state.last_acked {
+            state.last_acked = self.position;
         }
         state.pending_nack = false;
         self.notify.notify_waiters();
@@ -232,7 +269,7 @@ impl Reader for PgReader {
         let limit = subscription.limit;
         let partitions = subscription.partitions.clone();
 
-        let (mut after_seq, lower_bound_ts) =
+        let (mut after, lower_bound_ts) =
             match resolve_initial_position(&pool, &events_relation, &subscription).await {
                 Ok(pos) => pos,
                 Err(e) => {
@@ -241,7 +278,7 @@ impl Reader for PgReader {
                 }
             };
 
-        let stop_seq = match resolve_stop_position(&pool, &events_relation, &subscription).await {
+        let stop = match resolve_stop_position(&pool, &events_relation, &subscription).await {
             Ok(pos) => pos,
             Err(e) => {
                 let _ = tx.send(Err(e)).await;
@@ -250,22 +287,23 @@ impl Reader for PgReader {
         };
 
         let state = Arc::new(Mutex::new(CursorState {
-            last_acked: after_seq,
+            last_acked: after,
             pending_nack: false,
         }));
         let notify = Arc::new(Notify::new());
 
         let handle = tokio::spawn(async move {
             let mut delivered = 0usize;
-            let mut buffer: VecDeque<(SerializedEvent, i64, Partition)> = VecDeque::new();
+            let mut buffer: VecDeque<(SerializedEvent, StreamPosition, Partition)> =
+                VecDeque::new();
             loop {
                 if buffer.is_empty() {
                     let fetched = match fetch_batch(
                         &pool,
                         FetchBatchParams {
                             events_relation: &events_relation,
-                            after_seq,
-                            stop_seq,
+                            after,
+                            stop,
                             take: batch_size,
                             lower_bound_ts,
                             filter: &filter,
@@ -281,7 +319,7 @@ impl Reader for PgReader {
                         }
                     };
                     if fetched.is_empty() {
-                        if stop_seq.is_some() {
+                        if stop.is_some() {
                             return;
                         }
                         tokio::time::sleep(poll_interval).await;
@@ -290,8 +328,9 @@ impl Reader for PgReader {
                     buffer.extend(fetched);
                 }
 
-                while let Some((serialized, sequence, partition)) = buffer.front() {
-                    let sequence = *sequence;
+                while let Some((serialized, position, partition)) = buffer.front() {
+                    let position = *position;
+                    let sequence = position.sequence;
                     let partition = *partition;
                     let event = match serialized.to_event() {
                         Ok(e) => e,
@@ -306,7 +345,7 @@ impl Reader for PgReader {
                     };
                     if !filter.matches(&event) {
                         buffer.pop_front();
-                        after_seq = sequence;
+                        after = position;
                         continue;
                     }
                     if let Some(l) = limit
@@ -317,9 +356,10 @@ impl Reader for PgReader {
                     let acker = PgCursorAcker {
                         state: Arc::clone(&state),
                         notify: Arc::clone(&notify),
-                        sequence,
+                        position,
                     };
                     let cursor = PgCursor {
+                        tx_id: position.tx_id,
                         sequence,
                         partition,
                     };
@@ -335,8 +375,8 @@ impl Reader for PgReader {
                     loop {
                         {
                             let guard = state.lock().await;
-                            if guard.last_acked >= sequence {
-                                after_seq = sequence;
+                            if guard.last_acked >= position {
+                                after = position;
                                 buffer.pop_front();
                                 break;
                             }
@@ -374,11 +414,11 @@ impl PgStartResolver {
 
 impl StartResolver<PgSubscription, PgCursor> for PgStartResolver {
     async fn resolve(&self, subscription: &PgSubscription) -> Result<PgCursor> {
-        let (sequence, _) =
+        let (position, _) =
             resolve_initial_position(&self.pool, &self.events_relation, subscription).await?;
         let partition = Partition::new(0, NonZeroU32::new(1).expect("one is non-zero"))
             .map_err(|e| Error::Store(format!("invalid partition: {e}")))?;
-        Ok(PgCursor::new(sequence, partition))
+        Ok(PgCursor::new(position.tx_id, position.sequence, partition))
     }
 }
 
@@ -404,46 +444,70 @@ pub type PgCoordinatedStream = CoordinatedStream<
     PartitionedCoordAdapter<PgPartitionCoordinator, PgCursor>,
 >;
 
+async fn largest_safe_position(
+    pool: &PgPool,
+    events_relation: &str,
+    organization: Option<&str>,
+) -> Result<StreamPosition> {
+    let organization_filter = match organization {
+        Some(_) => " AND organization = $1",
+        None => "",
+    };
+    let sql = format!(
+        "SELECT tx_id, sequence FROM {events_relation} \
+         WHERE tx_id < {SAFE_TX_HORIZON_SQL}{organization_filter} \
+         ORDER BY tx_id DESC, sequence DESC LIMIT 1",
+    );
+    let mut query = sqlx::query(AssertSqlSafe(sql));
+    if let Some(organization) = organization {
+        query = query.bind(organization.to_owned());
+    }
+    let row = query.fetch_optional(pool).await.map_err(store)?;
+    Ok(row.map_or(StreamPosition::BEFORE_FIRST, |row| {
+        StreamPosition::new(row.get("tx_id"), row.get("sequence"))
+    }))
+}
+
 async fn resolve_initial_position(
     pool: &PgPool,
     events_relation: &str,
     subscription: &PgSubscription,
-) -> Result<(i64, Option<DateTime<Utc>>)> {
+) -> Result<(StreamPosition, Option<DateTime<Utc>>)> {
+    let organization = subscription
+        .filter
+        .organization
+        .as_ref()
+        .map(|org| org.as_str());
     match subscription.start.clone() {
-        StartFrom::After(cursor) => Ok((cursor.sequence, None)),
-        StartFrom::Earliest => Ok((0, None)),
-        StartFrom::Latest => {
-            let sql = match subscription.filter.organization.as_ref() {
-                Some(_) => format!(
-                    "SELECT COALESCE(MAX(sequence), 0) AS s FROM {events_relation} WHERE organization = $1",
-                ),
-                None => format!("SELECT COALESCE(MAX(sequence), 0) AS s FROM {events_relation}"),
-            };
-            let mut q = sqlx::query(AssertSqlSafe(sql));
-            if let Some(org) = subscription.filter.organization.as_ref() {
-                q = q.bind(org.as_str());
-            }
-            let row = q.fetch_one(pool).await.map_err(store)?;
-            Ok((row.get::<i64, _>("s"), None))
-        }
+        StartFrom::After(cursor) => Ok((StreamPosition::of(&cursor), None)),
+        StartFrom::Earliest => Ok((StreamPosition::BEFORE_FIRST, None)),
+        StartFrom::Latest => Ok((
+            largest_safe_position(pool, events_relation, organization).await?,
+            None,
+        )),
         StartFrom::Timestamp(ts) => {
-            let sql = match subscription.filter.organization.as_ref() {
+            let sql = match organization {
                 Some(_) => format!(
-                    "SELECT COALESCE(MIN(sequence), 1) - 1 AS s FROM {events_relation} \
-                     WHERE organization = $1 AND timestamp >= $2::timestamptz",
+                    "SELECT tx_id, sequence FROM {events_relation} \
+                     WHERE organization = $1 AND timestamp >= $2::timestamptz \
+                     ORDER BY tx_id, sequence LIMIT 1",
                 ),
                 None => format!(
-                    "SELECT COALESCE(MIN(sequence), 1) - 1 AS s FROM {events_relation} \
-                     WHERE timestamp >= $1::timestamptz",
+                    "SELECT tx_id, sequence FROM {events_relation} \
+                     WHERE timestamp >= $1::timestamptz \
+                     ORDER BY tx_id, sequence LIMIT 1",
                 ),
             };
             let mut q = sqlx::query(AssertSqlSafe(sql));
-            if let Some(org) = subscription.filter.organization.as_ref() {
-                q = q.bind(org.as_str());
+            if let Some(organization) = organization {
+                q = q.bind(organization.to_owned());
             }
             q = q.bind(ts.to_rfc3339());
-            let row = q.fetch_one(pool).await.map_err(store)?;
-            Ok((row.get::<i64, _>("s").max(0), Some(ts)))
+            let row = q.fetch_optional(pool).await.map_err(store)?;
+            let position = row.map_or(StreamPosition::BEFORE_FIRST, |row| {
+                StreamPosition::new(row.get("tx_id"), row.get::<i64, _>("sequence") - 1)
+            });
+            Ok((position, Some(ts)))
         }
     }
 }
@@ -452,31 +516,27 @@ async fn resolve_stop_position(
     pool: &PgPool,
     events_relation: &str,
     subscription: &PgSubscription,
-) -> Result<Option<i64>> {
+) -> Result<Option<StreamPosition>> {
     match subscription.stop_at {
         StopAt::Never => Ok(None),
-        StopAt::Cursor(cursor) => Ok(Some(cursor.sequence)),
+        StopAt::Cursor(cursor) => Ok(Some(StreamPosition::of(&cursor))),
         StopAt::CurrentEnd => {
-            let sql = match subscription.filter.organization.as_ref() {
-                Some(_) => format!(
-                    "SELECT COALESCE(MAX(sequence), 0) AS s FROM {events_relation} WHERE organization = $1",
-                ),
-                None => format!("SELECT COALESCE(MAX(sequence), 0) AS s FROM {events_relation}"),
-            };
-            let mut query = sqlx::query(AssertSqlSafe(sql));
-            if let Some(org) = subscription.filter.organization.as_ref() {
-                query = query.bind(org.as_str());
-            }
-            let row = query.fetch_one(pool).await.map_err(store)?;
-            Ok(Some(row.get::<i64, _>("s")))
+            let organization = subscription
+                .filter
+                .organization
+                .as_ref()
+                .map(|org| org.as_str());
+            Ok(Some(
+                largest_safe_position(pool, events_relation, organization).await?,
+            ))
         }
     }
 }
 
 struct FetchBatchParams<'a> {
     events_relation: &'a str,
-    after_seq: i64,
-    stop_seq: Option<i64>,
+    after: StreamPosition,
+    stop: Option<StreamPosition>,
     take: usize,
     lower_bound_ts: Option<DateTime<Utc>>,
     filter: &'a EventFilter,
@@ -486,27 +546,31 @@ struct FetchBatchParams<'a> {
 async fn fetch_batch(
     pool: &PgPool,
     p: FetchBatchParams<'_>,
-) -> Result<Vec<(SerializedEvent, i64, Partition)>> {
+) -> Result<Vec<(SerializedEvent, StreamPosition, Partition)>> {
     let FetchBatchParams {
         events_relation,
-        after_seq,
-        stop_seq,
+        after,
+        stop,
         take,
         lower_bound_ts,
         filter,
         partitions,
     } = p;
     let mut sql = format!(
-        "SELECT sequence, id::text AS id_text, organization, namespace, topic, event_key, \
+        "SELECT tx_id, sequence, id::text AS id_text, organization, namespace, topic, event_key, \
          payload::text AS payload_text, content_type, metadata::text AS metadata_text, \
          timestamp::text AS timestamp_text, schema_version, spec_version, partition_id, partition_count \
-         FROM {events_relation} WHERE sequence > $1",
+         FROM {events_relation} WHERE (tx_id, sequence) > ($1, $2) \
+         AND tx_id < {SAFE_TX_HORIZON_SQL}",
     );
-    let mut bind_index = 2usize;
+    let mut bind_index = 3usize;
 
-    if stop_seq.is_some() {
-        sql.push_str(&format!(" AND sequence <= ${bind_index}"));
-        bind_index += 1;
+    if stop.is_some() {
+        sql.push_str(&format!(
+            " AND (tx_id, sequence) <= (${bind_index}, ${})",
+            bind_index + 1
+        ));
+        bind_index += 2;
     }
 
     if filter.organization.is_some() {
@@ -572,12 +636,16 @@ async fn fetch_batch(
             bind_index += 2;
         }
     }
-    sql.push_str(&format!(" ORDER BY sequence ASC LIMIT ${bind_index}"));
+    sql.push_str(&format!(
+        " ORDER BY tx_id ASC, sequence ASC LIMIT ${bind_index}"
+    ));
 
-    let mut q = sqlx::query(AssertSqlSafe(sql)).bind(after_seq);
+    let mut q = sqlx::query(AssertSqlSafe(sql))
+        .bind(after.tx_id)
+        .bind(after.sequence);
 
-    if let Some(stop_seq) = stop_seq {
-        q = q.bind(stop_seq);
+    if let Some(stop) = stop {
+        q = q.bind(stop.tx_id).bind(stop.sequence);
     }
 
     if let Some(org) = &filter.organization {
@@ -617,6 +685,7 @@ async fn fetch_batch(
     rows.into_iter()
         .map(|row| {
             let sequence: i64 = row.get("sequence");
+            let position = StreamPosition::new(row.get("tx_id"), sequence);
             let id_text: String = row.get("id_text");
             let id = uuid::Uuid::parse_str(&id_text)
                 .map_err(|e| Error::Serialization(format!("decode id: {e}")))?;
@@ -645,7 +714,7 @@ async fn fetch_batch(
             let partition_id: Option<i64> = row.get("partition_id");
             let partition_count: Option<i64> = row.get("partition_count");
             let partition = decode_partition(partition_id, partition_count)?;
-            Ok((serialized, sequence, partition))
+            Ok((serialized, position, partition))
         })
         .collect()
 }
@@ -679,7 +748,7 @@ fn parse_pg_timestamp(s: &str) -> std::result::Result<DateTime<Utc>, chrono::Par
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eventuary_core::io::cursor::{CursorCodec, CursorOrder};
+    use eventuary_core::io::cursor::CursorCodec;
     use eventuary_core::io::{Cursor, CursorId};
 
     fn test_partition() -> Partition {
@@ -725,36 +794,54 @@ mod tests {
 
     #[test]
     fn pg_cursor_id_is_global() {
-        assert_eq!(PgCursor::new(42, test_partition()).id(), CursorId::global());
+        assert_eq!(
+            PgCursor::new(0, 42, test_partition()).id(),
+            CursorId::global()
+        );
     }
 
     #[test]
-    fn pg_cursor_order_key_from_sequence() {
-        assert_eq!(
-            PgCursor::new(42, test_partition()).order_key(),
-            CursorOrder::from_i64(42)
+    fn pg_cursor_order_key_orders_by_transaction_then_sequence() {
+        let lower_sequence_later_transaction = PgCursor::new(8, 1, test_partition());
+        let higher_sequence_earlier_transaction = PgCursor::new(7, 99, test_partition());
+        assert!(
+            higher_sequence_earlier_transaction.order_key()
+                < lower_sequence_later_transaction.order_key()
         );
         assert!(
-            PgCursor::new(9, test_partition()).order_key()
-                < PgCursor::new(10, test_partition()).order_key()
+            PgCursor::new(7, 9, test_partition()).order_key()
+                < PgCursor::new(7, 10, test_partition()).order_key()
         );
+    }
+
+    #[test]
+    fn pg_cursor_without_transaction_id_deserializes_as_transaction_zero() {
+        let mut legacy = serde_json::to_value(PgCursor::new(5, 42, test_partition())).unwrap();
+        legacy.as_object_mut().unwrap().remove("tx_id");
+        let cursor: PgCursor = serde_json::from_value(legacy).unwrap();
+        assert_eq!(cursor.tx_id(), 0);
+        assert_eq!(cursor.sequence(), 42);
     }
 
     #[test]
     fn pg_cursor_codec_roundtrips() {
         let codec = PgCursor::codec().unwrap();
-        let cursor = PgCursor::new(42, test_partition());
+        let cursor = PgCursor::new(7, 42, test_partition());
         let encoded = codec.encode(&cursor).unwrap();
         assert_eq!(encoded.kind().as_str(), "eventuary.postgres.pg_cursor.v1");
-        assert_eq!(encoded.order(), &CursorOrder::from_i64(42));
+        assert_eq!(encoded.order(), &cursor.order_key());
         assert_eq!(codec.decode(&encoded).unwrap(), cursor);
     }
 
     #[test]
     fn pg_cursor_codec_preserves_typed_ord() {
         let codec = PgCursor::codec().unwrap();
-        let lo = codec.encode(&PgCursor::new(9, test_partition())).unwrap();
-        let hi = codec.encode(&PgCursor::new(10, test_partition())).unwrap();
+        let lo = codec
+            .encode(&PgCursor::new(0, 9, test_partition()))
+            .unwrap();
+        let hi = codec
+            .encode(&PgCursor::new(0, 10, test_partition()))
+            .unwrap();
         assert!(lo < hi);
     }
 }
