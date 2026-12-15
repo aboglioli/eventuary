@@ -24,6 +24,11 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   indexes, and the partition coordinator gains `checkpoint_tx_id`
   (`0002_checkpoint_tx_id`). Both migrations run on `connect` and rebuild
   indexes, which blocks writes on a large existing table.
+- `PgWriter::write_all_with` sends one `INSERT ... SELECT FROM unnest(...)` per
+  chunk of up to 1,000 events instead of one statement per event, so a batch
+  costs a round trip per chunk. Sequences are assigned in slice order, and the
+  batch is still all or nothing. Writing 200 events per transaction from 16
+  concurrent tasks went from about 15,400 to about 47,600 events per second.
 
 ## [0.3.0] - 2026-12-02
 

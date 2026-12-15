@@ -14,6 +14,8 @@ use crate::error::store;
 use crate::event_log::{PgEventLogSchema, PgEventLogSchemaConfig};
 use crate::relation::PgRelationName;
 
+const MAX_EVENTS_PER_STATEMENT: usize = 1000;
+
 #[derive(Clone, Default)]
 pub enum PgPartitioningConfig {
     #[default]
@@ -106,10 +108,19 @@ impl PgWriter {
              (id, organization, namespace, topic, event_key, payload, content_type, metadata, \
              partition_key, partition_hash, partition_id, partition_count, partition_strategy, \
              timestamp, schema_version, spec_version) \
-             VALUES \
-             ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, \
-             $9, $10, $11, $12, $13, \
-             $14::timestamptz, $15, $16)",
+             SELECT id, organization, namespace, topic, event_key, payload, content_type, metadata, \
+             partition_key, partition_hash, partition_id, partition_count, partition_strategy, \
+             timestamp, schema_version, spec_version \
+             FROM unnest( \
+             $1::text[]::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], \
+             $6::text[]::jsonb[], $7::text[], $8::text[]::jsonb[], \
+             $9::text[], $10::bigint[], $11::bigint[], $12::bigint[], $13::text[], \
+             $14::text[]::timestamptz[], $15::int[], $16::int[]) \
+             WITH ORDINALITY AS batch( \
+             id, organization, namespace, topic, event_key, payload, content_type, metadata, \
+             partition_key, partition_hash, partition_id, partition_count, partition_strategy, \
+             timestamp, schema_version, spec_version, position) \
+             ORDER BY position",
             events = config.events_relation.render(),
         );
         Self {
@@ -124,9 +135,13 @@ impl PgWriter {
         A: Acquire<'c, Database = Postgres>,
     {
         let mut conn = connection.acquire().await.map_err(store)?;
-        self.insert(&mut conn, event).await
+        self.insert_chunk(&mut conn, std::slice::from_ref(event))
+            .await
     }
 
+    /// Writes `events` in slice order, all or nothing. Pass `&mut *tx` to
+    /// commit them together with the caller's own changes; the batch then runs
+    /// in a savepoint, so a failure leaves the caller's transaction usable.
     pub async fn write_all_with<'c, A>(&self, connection: A, events: &[Event]) -> Result<()>
     where
         A: Acquire<'c, Database = Postgres>,
@@ -135,33 +150,35 @@ impl PgWriter {
             return Ok(());
         }
         let mut tx = connection.begin().await.map_err(store)?;
-        for event in events {
-            self.insert(&mut tx, event).await?;
+        for chunk in events.chunks(MAX_EVENTS_PER_STATEMENT) {
+            self.insert_chunk(&mut tx, chunk).await?;
         }
         tx.commit().await.map_err(store)
     }
 
-    async fn insert(&self, conn: &mut PgConnection, event: &Event) -> Result<()> {
-        let row = EventRow::from_event(event)?;
-        let pd = self.partition_data(event)?;
+    async fn insert_chunk(&self, conn: &mut PgConnection, events: &[Event]) -> Result<()> {
+        let mut columns = EventColumns::with_capacity(events.len());
+        for event in events {
+            columns.push(EventRow::from_event(event)?, self.partition_data(event)?);
+        }
 
         sqlx::query(AssertSqlSafe(Arc::clone(&self.insert_sql)))
-            .bind(&row.id)
-            .bind(&row.organization)
-            .bind(&row.namespace)
-            .bind(&row.topic)
-            .bind(&row.key)
-            .bind(&row.payload)
-            .bind(&row.content_type)
-            .bind(&row.metadata)
-            .bind(pd.partition_key.as_ref().map(|k| k.as_str()))
-            .bind(pd.partition_hash.map(|h| h.to_sql_i64()))
-            .bind(pd.partition_id)
-            .bind(pd.partition_count)
-            .bind(pd.partition_strategy.as_ref().map(|s| s.as_str()))
-            .bind(&row.timestamp)
-            .bind(row.schema_version)
-            .bind(row.spec_version)
+            .bind(&columns.ids)
+            .bind(&columns.organizations)
+            .bind(&columns.namespaces)
+            .bind(&columns.topics)
+            .bind(&columns.keys)
+            .bind(&columns.payloads)
+            .bind(&columns.content_types)
+            .bind(&columns.metadata)
+            .bind(&columns.partition_keys)
+            .bind(&columns.partition_hashes)
+            .bind(&columns.partition_ids)
+            .bind(&columns.partition_counts)
+            .bind(&columns.partition_strategies)
+            .bind(&columns.timestamps)
+            .bind(&columns.schema_versions)
+            .bind(&columns.spec_versions)
             .execute(conn)
             .await
             .map_err(store)?;
@@ -210,6 +227,73 @@ struct PartitionData {
     partition_id: Option<i64>,
     partition_count: Option<i64>,
     partition_strategy: Option<PartitionStrategy>,
+}
+
+struct EventColumns {
+    ids: Vec<String>,
+    organizations: Vec<String>,
+    namespaces: Vec<String>,
+    topics: Vec<String>,
+    keys: Vec<String>,
+    payloads: Vec<String>,
+    content_types: Vec<String>,
+    metadata: Vec<String>,
+    partition_keys: Vec<Option<String>>,
+    partition_hashes: Vec<Option<i64>>,
+    partition_ids: Vec<Option<i64>>,
+    partition_counts: Vec<Option<i64>>,
+    partition_strategies: Vec<Option<String>>,
+    timestamps: Vec<String>,
+    schema_versions: Vec<i32>,
+    spec_versions: Vec<i32>,
+}
+
+impl EventColumns {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            ids: Vec::with_capacity(capacity),
+            organizations: Vec::with_capacity(capacity),
+            namespaces: Vec::with_capacity(capacity),
+            topics: Vec::with_capacity(capacity),
+            keys: Vec::with_capacity(capacity),
+            payloads: Vec::with_capacity(capacity),
+            content_types: Vec::with_capacity(capacity),
+            metadata: Vec::with_capacity(capacity),
+            partition_keys: Vec::with_capacity(capacity),
+            partition_hashes: Vec::with_capacity(capacity),
+            partition_ids: Vec::with_capacity(capacity),
+            partition_counts: Vec::with_capacity(capacity),
+            partition_strategies: Vec::with_capacity(capacity),
+            timestamps: Vec::with_capacity(capacity),
+            schema_versions: Vec::with_capacity(capacity),
+            spec_versions: Vec::with_capacity(capacity),
+        }
+    }
+
+    fn push(&mut self, row: EventRow, partition: PartitionData) {
+        self.ids.push(row.id);
+        self.organizations.push(row.organization);
+        self.namespaces.push(row.namespace);
+        self.topics.push(row.topic);
+        self.keys.push(row.key);
+        self.payloads.push(row.payload);
+        self.content_types.push(row.content_type);
+        self.metadata.push(row.metadata);
+        self.partition_keys
+            .push(partition.partition_key.map(|key| key.as_str().to_owned()));
+        self.partition_hashes
+            .push(partition.partition_hash.map(|hash| hash.to_sql_i64()));
+        self.partition_ids.push(partition.partition_id);
+        self.partition_counts.push(partition.partition_count);
+        self.partition_strategies.push(
+            partition
+                .partition_strategy
+                .map(|strategy| strategy.as_str().to_owned()),
+        );
+        self.timestamps.push(row.timestamp);
+        self.schema_versions.push(row.schema_version);
+        self.spec_versions.push(row.spec_version);
+    }
 }
 
 struct EventRow {
