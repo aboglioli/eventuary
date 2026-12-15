@@ -6,8 +6,24 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `PgReader` no longer skips an event whose transaction commits after a
+  transaction with a higher `sequence`. Rows record the id of the transaction
+  that wrote them (`tx_id`, migration `0003_transaction_order`); the reader
+  orders by `(tx_id, sequence)` and only returns rows whose transaction has
+  finished. A long-running transaction in the cluster delays delivery until it
+  ends.
+
 ### Changed
 
+- **Breaking:** `PgCursor` has a `tx_id` field and `PgCursor::new` takes it as
+  its first argument; `PgCursorAcker::dummy` takes it too. A cursor stored
+  without `tx_id` reads back as transaction `0`.
+- The sequence-only event log indexes are replaced by `(tx_id, sequence)`
+  indexes, and the partition coordinator gains `checkpoint_tx_id`
+  (`0002_checkpoint_tx_id`). Both migrations run on `connect` and rebuild
+  indexes, which blocks writes on a large existing table.
 - `PgWriter::write_all_with` sends one `INSERT ... SELECT FROM unnest(...)` per
   chunk of up to 1,000 events instead of one statement per event, so a batch
   costs a round trip per chunk. Sequences are assigned in slice order, and the

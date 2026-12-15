@@ -89,7 +89,7 @@ async fn pg_writer_and_checkpoint_connect_create_only_their_tables() {
 }
 
 #[tokio::test]
-async fn pg_writer_connect_keeps_partitioning_before_time_and_versions() {
+async fn pg_writer_connect_keeps_partitioning_before_time_and_versions_and_adds_tx_id_last() {
     let (_container, pool, _url) = start_postgres().await;
 
     PgWriter::connect(pool.clone(), PgWriterConfig::default())
@@ -126,6 +126,7 @@ async fn pg_writer_connect_keeps_partitioning_before_time_and_versions() {
             "timestamp",
             "schema_version",
             "spec_version",
+            "tx_id",
         ]
     );
 }

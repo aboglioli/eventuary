@@ -185,7 +185,7 @@ async fn keyed_read_does_not_decode_rows_of_other_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn event_log_indexes_organization_namespace_key_and_sequence() {
+async fn event_log_indexes_organization_namespace_key_transaction_and_sequence() {
     let (_c, pool) = start_postgres().await;
     PgWriter::prepare_schema(&pool, &PgWriterConfig::default())
         .await
@@ -193,14 +193,14 @@ async fn event_log_indexes_organization_namespace_key_and_sequence() {
 
     let row = sqlx::query(
         "SELECT indexdef FROM pg_indexes WHERE tablename = 'events' \
-         AND indexname = 'idx_events_org_namespace_key_sequence'",
+         AND indexname = 'idx_events_org_namespace_key_tx_sequence'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
 
     let definition: String = row.get("indexdef");
-    assert!(definition.contains("(organization, namespace, event_key, sequence)"));
+    assert!(definition.contains("(organization, namespace, event_key, tx_id, sequence)"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
