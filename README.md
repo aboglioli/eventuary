@@ -241,8 +241,9 @@ CREATE INDEX idx_events_correlation
 ON events (json_extract(metadata, '$.correlation_id'));
 ```
 
-Those indexes serve your own queries. Eventuary's readers scan by `sequence` and
-apply `EventFilter` after the fetch, so they do not plan against them.
+Those indexes serve your own queries. `PgReader` also sends
+`EventFilter::metadata` as `metadata @> ...`, which the GIN index can serve;
+`SqliteReader` filters metadata after the fetch.
 
 ### Context Values
 
@@ -1224,6 +1225,13 @@ component config (e.g.
 Each component's `schema_sql(config)` method returns the rendered DDL for
 projects that manage migrations outside Eventuary.
 
+`connect` and `prepare_schema` record what they applied in a table named
+`eventuary_migrations`, in the same schema as the component's tables, with one row
+per component relation and migration. Each migration runs once, instances that
+start together wait for each other, and a `connect` with nothing to apply only
+reads. `schema_sql` does not write to that table; if you call `connect` later on
+such a schema, the migrations run once more, change nothing and are recorded.
+
 `PgDatabaseConfig` exposes only `{ max_connections: u32 }`:
 
 ```rust
@@ -1322,12 +1330,21 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
   transaction that wrote the row, and the reader only returns rows whose
   transaction has finished, so a row that commits late is never skipped. The
   event log schema carries `idx_events_org_namespace_key_tx_sequence` for keyed
-  reads; `prepare_schema` creates the indexes with `CREATE INDEX IF NOT EXISTS`,
-  which blocks writes while they build on an existing large table.
+  reads. Upgrading an existing large table blocks writes, not reads, while the
+  indexes build.
 - Because the horizon is the oldest transaction still running in the whole
   database cluster, a long-running or `idle in transaction` session anywhere
   delays every reader until it ends. Keep the event log on a database without
   long transactions and set `idle_in_transaction_session_timeout`.
+- Transaction ids belong to one cluster. After restoring a dump into another
+  cluster, or copying the events with logical replication, the rows can carry
+  ids the new cluster has not reached, and `PgReader` returns `Error::Config`.
+  Before opening the new cluster to writers, stop it and run
+  `pg_resetwal --epoch=N`, with `N` greater than `max(tx_id) >> 32` in the event
+  log. Rows and stored cursors then stay valid as they are. Do this after every
+  such copy: the reader cannot detect it once the new counter has passed the
+  copied ids. `pg_upgrade` and physical replication keep the counter and need
+  nothing.
 - A `PgCursor` stored by an earlier release has no `tx_id` and reads back as
   transaction `0`, which sorts before every row written since the upgrade, so
   its checkpoint resumes exactly where it stopped. Stop readers of the earlier

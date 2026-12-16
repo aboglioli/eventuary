@@ -761,7 +761,7 @@ factory. Until that lands, per-backend integration tests
 
 PostgreSQL and SQLite schemas are component-owned. Each implementation exposes a `connect` constructor that prepares only its required tables before returning the component. Existing `new` / `new_with_config` constructors assume schema already exists and are for externally managed schemas. `PgDatabase` and `SqliteDatabase` are connection-only wrappers; they do not create Eventuary tables and do not know component schemas.
 
-Migration SQL lives inline in the Rust module for the component that owns the table. Until 1.0 every component has exactly one migration, `0001_init`, which is edited in place to the table's final shape: there are no upgrade migrations and no compatibility with earlier pre-releases. After 1.0, a schema change adds another idempotent migration constant to the component's slice (they run on every `connect`).
+Migration SQL lives inline in the Rust module for the component that owns the table. A migration that shipped in a stable release is not changed to alter existing tables: a schema change adds another constant to the component's slice. `schema.rs` in each SQL backend is the one runner. It records applied migrations in `eventuary_migrations` (`relations`, `name`, `applied_at`), next to the component's tables, and skips them on later `connect` calls. Migrations stay idempotent, because they also run on a database that predates the ledger, through `schema_sql`, and again after a component's table was dropped. Never create something in one migration that a later one drops: a `schema_sql` user who runs the script again would rebuild it. On Postgres each migration is its own transaction, so keep a statement that takes an exclusive lock out of the migration that builds indexes.
 
 Columns follow one order in every table: identity and keys first, then the content, then partitioning or ownership columns, and timestamps and versions last (the event log ends with `timestamp`, `schema_version`, `spec_version`). A column gets a `DEFAULT` only when a write may legitimately omit it, never to backfill older rows. Applications that use multiple components compose them explicitly by calling each component's `connect` or `prepare_schema`. Eventuary does not provide a production `prepare_all` helper because that would couple the database wrapper to component implementations.
 
@@ -814,10 +814,14 @@ Columns follow one order in every table: identity and keys first, then the conte
   organization, namespace, topic, `EventFilter::keys` (`event_key = ANY`) and
   `EventFilter::metadata` (`metadata @> jsonb`, subset containment) into SQL
   and the reader still runs `EventFilter::matches` on what it gets, so SQL and
-  Rust semantics cannot drift apart silently. Migration `0002_key_index` adds
-  `idx_events_org_namespace_key_sequence`; migration `0003_transaction_order`
-  adds `tx_id` and replaces the sequence-ordered indexes with `(tx_id,
-  sequence)` ones.
+  Rust semantics cannot drift apart silently. Migration `0002_transaction_order`
+  adds `tx_id`, `0003` builds the `(tx_id, sequence)` indexes and `0004` drops the
+  sequence-ordered ones of 0.3.0.
+- `resolve_initial_position` returns `Error::Config` when a visible row has a
+  `tx_id` the cluster has not handed out: the rows were copied from another
+  cluster and would stay above the horizon. `pg_resetwal --epoch` is the recovery,
+  because it keeps rows and stored cursors comparable; resetting `tx_id` to `0`
+  would put late commits behind existing cursors.
 - `PgReader` orders and resumes by `(tx_id, sequence)` and only returns rows
   with `tx_id` below `pg_snapshot_xmin(pg_current_snapshot())`. `tx_id` is
   `pg_current_xact_id()` of the writing top-level transaction, stamped by a
@@ -1025,8 +1029,9 @@ filterable through the public API; the removed fields never were. Both SQL
 backends can index the key when it becomes a query path — Postgres with an
 expression index over `metadata->>'...'` or a `jsonb_path_ops` GIN index,
 SQLite with an index over `json_extract(metadata, '$....')`. Those indexes
-serve the application's own SQL: eventuary's readers scan by `sequence` and
-apply `EventFilter` after the fetch, so they never plan against them.
+serve the application's own SQL. `PgReader` also pushes metadata containment down
+(`metadata @> jsonb`), which the GIN index can serve; `SqliteReader` applies the
+metadata filter after the fetch.
 
 ### Import Style
 

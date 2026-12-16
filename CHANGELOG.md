@@ -6,11 +6,28 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+**Upgrading a PostgreSQL event log from 0.3.0:** stop every reader of the earlier
+release first. It stores cursors without `tx_id`, and a new reader that resumes
+from one replays everything written since the upgrade.
+
+### Added
+
+- PostgreSQL and SQLite record applied migrations in a table named
+  `eventuary_migrations`, in the schema of the component's tables. Each migration
+  runs once, in a transaction with its ledger row, and concurrent `connect` calls
+  wait for each other. A `connect` with nothing to apply only reads. A database
+  created by an earlier release is adopted, and a component whose table was
+  dropped is created again.
+
 ### Fixed
+
+- `PgReader` returns `Error::Config` when the event log holds transaction ids the
+  cluster has not reached, which happens after a dump is restored into another
+  cluster. Those rows would otherwise stay undelivered without an error.
 
 - `PgReader` no longer skips an event whose transaction commits after a
   transaction with a higher `sequence`. Rows record the id of the transaction
-  that wrote them (`tx_id`, migration `0003_transaction_order`); the reader
+  that wrote them (`tx_id`, migration `0002_transaction_order`); the reader
   orders by `(tx_id, sequence)` and only returns rows whose transaction has
   finished. A long-running transaction in the cluster delays delivery until it
   ends.
@@ -22,8 +39,9 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without `tx_id` reads back as transaction `0`.
 - The sequence-only event log indexes are replaced by `(tx_id, sequence)`
   indexes, and the partition coordinator gains `checkpoint_tx_id`
-  (`0002_checkpoint_tx_id`). Both migrations run on `connect` and rebuild
-  indexes, which blocks writes on a large existing table.
+  (`0002_checkpoint_tx_id`). The first `connect` after the upgrade adds the
+  columns under a brief exclusive lock, then builds the indexes, which blocks
+  writes but not reads while it runs on a large existing table.
 - `PgWriter::write_all_with` sends one `INSERT ... SELECT FROM unnest(...)` per
   chunk of up to 1,000 events instead of one statement per event, so a batch
   costs a round trip per chunk. Sequences are assigned in slice order, and the

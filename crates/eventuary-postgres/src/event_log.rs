@@ -26,28 +26,15 @@ CREATE TABLE IF NOT EXISTS {events} (
     spec_version INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_events_org_sequence ON {events} (organization, sequence);
-CREATE INDEX IF NOT EXISTS idx_events_org_topic_sequence ON {events} (organization, topic, sequence);
-CREATE INDEX IF NOT EXISTS idx_events_org_namespace_sequence ON {events} (organization, namespace, sequence);
 CREATE INDEX IF NOT EXISTS idx_events_timestamp ON {events} (timestamp);
-
-CREATE INDEX IF NOT EXISTS idx_events_partition_count_id_sequence
-ON {events} (partition_count, partition_id, sequence)
-WHERE partition_id IS NOT NULL;
-
-CREATE INDEX IF NOT EXISTS idx_events_org_ns_partition_count_id_sequence
-ON {events} (organization, namespace, partition_count, partition_id, sequence)
-WHERE partition_id IS NOT NULL;
 "#;
 
-const EVENT_LOG_0002_KEY_INDEX_SQL: &str = r#"
-CREATE INDEX IF NOT EXISTS idx_events_org_namespace_key_sequence ON {events} (organization, namespace, event_key, sequence);
-"#;
-
-const EVENT_LOG_0003_TRANSACTION_ORDER_SQL: &str = r#"
+const EVENT_LOG_0002_TRANSACTION_ORDER_SQL: &str = r#"
 ALTER TABLE {events} ADD COLUMN IF NOT EXISTS tx_id BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE {events} ALTER COLUMN tx_id SET DEFAULT (pg_current_xact_id()::text::bigint);
+"#;
 
+const EVENT_LOG_0003_TRANSACTION_ORDER_INDEXES_SQL: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_events_tx_sequence ON {events} (tx_id, sequence);
 CREATE INDEX IF NOT EXISTS idx_events_org_tx_sequence ON {events} (organization, tx_id, sequence);
 CREATE INDEX IF NOT EXISTS idx_events_org_topic_tx_sequence ON {events} (organization, topic, tx_id, sequence);
@@ -61,7 +48,9 @@ WHERE partition_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_events_org_ns_partition_count_id_tx_sequence
 ON {events} (organization, namespace, partition_count, partition_id, tx_id, sequence)
 WHERE partition_id IS NOT NULL;
+"#;
 
+const EVENT_LOG_0004_DROP_SEQUENCE_INDEXES_SQL: &str = r#"
 DO $$
 DECLARE
     obsolete regclass;
@@ -91,12 +80,16 @@ const EVENT_LOG_MIGRATIONS: &[Migration] = &[
         sql: EVENT_LOG_0001_INIT_SQL,
     },
     Migration {
-        name: "0002_key_index",
-        sql: EVENT_LOG_0002_KEY_INDEX_SQL,
+        name: "0002_transaction_order",
+        sql: EVENT_LOG_0002_TRANSACTION_ORDER_SQL,
     },
     Migration {
-        name: "0003_transaction_order",
-        sql: EVENT_LOG_0003_TRANSACTION_ORDER_SQL,
+        name: "0003_transaction_order_indexes",
+        sql: EVENT_LOG_0003_TRANSACTION_ORDER_INDEXES_SQL,
+    },
+    Migration {
+        name: "0004_drop_sequence_indexes",
+        sql: EVENT_LOG_0004_DROP_SEQUENCE_INDEXES_SQL,
     },
 ];
 

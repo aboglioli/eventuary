@@ -468,11 +468,39 @@ async fn largest_safe_position(
     }))
 }
 
+/// A visible row always has a `tx_id` the server has already handed out, unless the rows
+/// were copied from another cluster. Those would stay above the horizon, unread, until this
+/// cluster's counter caught up with them.
+async fn reject_foreign_transaction_ids(pool: &PgPool, events_relation: &str) -> Result<()> {
+    let sql = format!(
+        "SELECT tx_id, next_tx_id FROM (\
+             SELECT max(tx_id) AS tx_id, \
+                    pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS next_tx_id \
+             FROM {events_relation}\
+         ) AS newest WHERE tx_id >= next_tx_id",
+    );
+    let row = sqlx::query(AssertSqlSafe(sql))
+        .fetch_optional(pool)
+        .await
+        .map_err(store)?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    Err(Error::Config(format!(
+        "{events_relation} holds events of transaction {}, but this cluster has only reached {}: \
+         the rows come from another cluster; advance the transaction id epoch with \
+         pg_resetwal before reading",
+        row.get::<i64, _>("tx_id"),
+        row.get::<i64, _>("next_tx_id"),
+    )))
+}
+
 async fn resolve_initial_position(
     pool: &PgPool,
     events_relation: &str,
     subscription: &PgSubscription,
 ) -> Result<(StreamPosition, Option<DateTime<Utc>>)> {
+    reject_foreign_transaction_ids(pool, events_relation).await?;
     let organization = subscription
         .filter
         .organization

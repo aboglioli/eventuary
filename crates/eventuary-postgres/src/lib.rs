@@ -1,7 +1,7 @@
 //! PostgreSQL event log backend for [eventuary](https://crates.io/crates/eventuary).
 //!
 //! Provides an append-only events table backed by `sqlx::PgPool` with source
-//! cursors (`PgCursor`) ordered by `BIGSERIAL` sequence. `PgReader` is a source
+//! cursors (`PgCursor`) ordered by `(tx_id, sequence)`. `PgReader` is a source
 //! reader: its acker advances only the active in-memory stream cursor, and nack
 //! leaves the row eligible for redelivery by that stream.
 //!
@@ -12,7 +12,8 @@
 //! Schema setup is component-owned. Use each component's `Component::schema_sql(config)`
 //! method (`PgWriter::schema_sql`, `PgReader::schema_sql`, `PgCheckpointStore::schema_sql`, …)
 //! to generate DDL, and the corresponding `Component::connect(pool, config).await` or
-//! `Component::prepare_schema(pool, config).await` to apply it.
+//! `Component::prepare_schema(pool, config).await` to apply it. Applied migrations are
+//! recorded in the table `eventuary_migrations`, so each one runs once.
 //!
 //! `PgDatabase::connect(...)` only opens a pool and does not create Eventuary tables.
 

@@ -8,7 +8,7 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 use tokio::time::timeout;
 
 use eventuary_core::io::{Acker, Message, Reader, Writer};
-use eventuary_core::{Event, Payload, StartFrom, StopAt};
+use eventuary_core::{Error, Event, Payload, StartFrom, StopAt};
 use eventuary_postgres::database::PgDatabase;
 use eventuary_postgres::reader::{
     PgCursor, PgCursorAcker, PgReader, PgReaderConfig, PgSubscription,
@@ -300,4 +300,26 @@ async fn events_carry_the_id_of_the_transaction_that_wrote_them() {
         .await
         .unwrap();
     assert_eq!(stored, vec![expected, expected]);
+}
+
+#[tokio::test]
+async fn reader_rejects_events_copied_from_a_cluster_with_higher_transaction_ids() {
+    let (_container, pool) = start_postgres().await;
+    let writer = PgWriter::new(pool.clone());
+    writer.write(&event("copied")).await.unwrap();
+    sqlx::query("UPDATE events SET tx_id = 4000000000")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut stream = reader(&pool)
+        .read(subscription(StartFrom::Earliest, StopAt::Never))
+        .await
+        .unwrap();
+
+    let outcome = timeout(PATIENCE, stream.next()).await.unwrap().unwrap();
+    assert!(
+        matches!(&outcome, Err(Error::Config(message)) if message.contains("4000000000")),
+        "expected a configuration error"
+    );
 }
