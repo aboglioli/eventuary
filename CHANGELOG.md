@@ -25,6 +25,11 @@ from one replays everything written since the upgrade.
   cluster has not reached, which happens after a dump is restored into another
   cluster. Those rows would otherwise stay undelivered without an error.
 
+- `PgReader` and `SqliteReader` redeliver a nacked event once and then wait for
+  it to be settled. They used to send it again without waiting, until one of the
+  copies was acked. They also no longer miss an ack or nack that arrives between
+  two checks of the cursor state, which left the stream waiting forever.
+
 - `PgReader` no longer skips an event whose transaction commits after a
   transaction with a higher `sequence`. Rows record the id of the transaction
   that wrote them (`tx_id`, migration `0002_transaction_order`); the reader
@@ -42,6 +47,8 @@ from one replays everything written since the upgrade.
   (`0002_checkpoint_tx_id`). The first `connect` after the upgrade adds the
   columns under a brief exclusive lock, then builds the indexes, which blocks
   writes but not reads while it runs on a large existing table.
+- Every published crate declares `rust-version = "1.89"`, so an older toolchain
+  reports the requirement instead of a compile error.
 - `PgWriter::write_all_with` sends one `INSERT ... SELECT FROM unnest(...)` per
   chunk of up to 1,000 events instead of one statement per event, so a batch
   costs a round trip per chunk. Sequences are assigned in slice order, and the

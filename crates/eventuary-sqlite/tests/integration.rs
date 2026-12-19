@@ -652,3 +652,35 @@ async fn many_partition_reader_ignores_unpartitioned_rows() {
         msg.ack().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn sqlite_reader_redelivers_a_nacked_event_once_per_nack() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    SqliteWriter::prepare_schema(&db.conn(), &writer_config()).unwrap();
+    let writer = SqliteWriter::new_with_config(db.conn(), writer_config());
+    writer
+        .write(&ev("acme", "/x", "thing.happened", "k0"))
+        .await
+        .unwrap();
+
+    let reader = SqliteReader::new(db.conn(), fast_config());
+    let mut stream = reader.read(sub_for("acme")).await.unwrap();
+
+    let first = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    first.nack().await.unwrap();
+
+    let _redelivery = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let unsettled = timeout(Duration::from_millis(300), stream.next()).await;
+    assert!(
+        unsettled.is_err(),
+        "the redelivery was sent again before it was settled"
+    );
+}

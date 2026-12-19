@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -8,11 +9,13 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 use tokio::time::timeout;
 
-use eventuary_core::io::{Reader, Writer};
-use eventuary_core::{Event, Payload, StartFrom, StopAt};
+use eventuary_core::io::reader::{CheckpointKey, CheckpointScope, CheckpointStore};
+use eventuary_core::io::{ConsumerGroupId, CursorId, Reader, StreamId, Writer};
+use eventuary_core::{Event, Partition, Payload, StartFrom, StopAt};
+use eventuary_postgres::checkpoint::{PgCheckpointStore, PgCheckpointStoreConfig};
 use eventuary_postgres::database::PgDatabase;
 use eventuary_postgres::dedupe::{PgDedupeStore, PgDedupeStoreConfig};
-use eventuary_postgres::reader::{PgReader, PgReaderConfig, PgSubscription};
+use eventuary_postgres::reader::{PgCursor, PgReader, PgReaderConfig, PgSubscription};
 use eventuary_postgres::relation::PgRelationName;
 use eventuary_postgres::writer::{PgWriter, PgWriterConfig};
 
@@ -236,4 +239,50 @@ async fn ledger_lives_in_the_schema_of_the_component() {
     assert_eq!(in_log, ["events"]);
     let in_public: Vec<String> = ledger(&pool).await.into_iter().map(|row| row.0).collect();
     assert_eq!(in_public, ["dedupe_keys"]);
+}
+
+#[tokio::test]
+async fn a_checkpoint_stored_by_0_3_0_advances_to_a_cursor_of_a_lower_transaction_id() {
+    let (_container, pool) = start_postgres().await;
+    let store =
+        PgCheckpointStore::<PgCursor>::connect(pool.clone(), PgCheckpointStoreConfig::default())
+            .await
+            .unwrap();
+    let partition = Partition::new(0, NonZeroU32::new(1).unwrap()).unwrap();
+    let stored_sequence = 5_000_000_i64;
+    let mut stored = serde_json::to_value(PgCursor::new(0, stored_sequence, partition)).unwrap();
+    stored.as_object_mut().unwrap().remove("tx_id");
+    sqlx::query(
+        "INSERT INTO consumer_offsets \
+           (consumer_group_id, stream_id, cursor_id, cursor, cursor_order) \
+         VALUES ('billing', 'orders', 'global', $1, int8send($2 # (-9223372036854775807 - 1)))",
+    )
+    .bind(stored)
+    .bind(stored_sequence)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let key = CheckpointKey::new(
+        CheckpointScope::new(
+            ConsumerGroupId::new("billing").unwrap(),
+            StreamId::new("orders").unwrap(),
+        ),
+        CursorId::global(),
+    );
+    assert_eq!(
+        store.load(&key).await.unwrap(),
+        Some(PgCursor::new(0, stored_sequence, partition))
+    );
+
+    let within_the_old_rows = PgCursor::new(0, stored_sequence + 1, partition);
+    store.commit(&key, within_the_old_rows).await.unwrap();
+    assert_eq!(store.load(&key).await.unwrap(), Some(within_the_old_rows));
+
+    let first_new_row = PgCursor::new(900, stored_sequence + 2, partition);
+    store.commit(&key, first_new_row).await.unwrap();
+    assert_eq!(store.load(&key).await.unwrap(), Some(first_new_row));
+
+    store.commit(&key, within_the_old_rows).await.unwrap();
+    assert_eq!(store.load(&key).await.unwrap(), Some(first_new_row));
 }
