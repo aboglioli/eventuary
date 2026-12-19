@@ -10,7 +10,8 @@ use eventuary_core::{Error, Event, Result, SerializedEvent};
 
 use crate::database::SqliteConn;
 use crate::error::{join, poisoned, store};
-use crate::event_log::{SqliteEventLogSchema, SqliteEventLogSchemaConfig};
+use crate::event_log;
+use crate::migration::SqliteSchema;
 use crate::relation::SqliteRelationName;
 
 #[derive(Clone, Default)]
@@ -79,20 +80,18 @@ impl SqliteWriter {
         Ok(Self::new_with_config(conn, config))
     }
 
+    /// The event log table and the migrations that build it.
+    pub fn schema(config: &SqliteWriterConfig) -> SqliteSchema {
+        event_log::schema(&config.events_relation)
+    }
+
     pub fn prepare_schema(conn: &SqliteConn, config: &SqliteWriterConfig) -> Result<()> {
         let guard = conn.lock().map_err(poisoned)?;
-        SqliteEventLogSchema::prepare(
-            &guard,
-            &SqliteEventLogSchemaConfig {
-                events_relation: config.events_relation.clone(),
-            },
-        )
+        Self::schema(config).apply(&guard)
     }
 
     pub fn schema_sql(config: &SqliteWriterConfig) -> String {
-        SqliteEventLogSchema::schema_sql(&SqliteEventLogSchemaConfig {
-            events_relation: config.events_relation.clone(),
-        })
+        Self::schema(config).sql()
     }
 
     pub fn new(conn: SqliteConn) -> Self {

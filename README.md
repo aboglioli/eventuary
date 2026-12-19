@@ -1232,6 +1232,37 @@ start together wait for each other, and a `connect` with nothing to apply only
 reads. `schema_sql` does not write to that table; if you call `connect` later on
 such a schema, the migrations run once more, change nothing and are recorded.
 
+The migrations are numbered SQL files, one directory per component, under
+`crates/eventuary-postgres/migrations` and `crates/eventuary-sqlite/migrations`.
+Each ledger row keeps a checksum of its file. `connect` returns `Error::Config`
+instead of migrating when a recorded migration's file has changed, when the
+ledger skips one, or when it lists a migration the running release does not
+know, which means a newer release already migrated the database.
+
+To migrate ahead of the deploy, or to see what a release would change, build a
+migrator from the components you use:
+
+```rust
+use eventuary::postgres::migration::PgMigrator;
+
+let migrator = PgMigrator::new(pool.clone())
+    .component(PgWriter::schema(&PgWriterConfig::default()))
+    .component(PgDedupeStore::schema(&PgDedupeStoreConfig::default()));
+
+for schema in migrator.status().await? {
+    for migration in schema.pending() {
+        println!("{}: {} is pending", schema.relations, migration.name);
+    }
+}
+
+let script = migrator.pending_sql().await?; // review it, or run it with your own tool
+migrator.run().await?;                      // or let Eventuary apply it
+```
+
+`pending_sql` returns the pending migrations together with their ledger rows, so
+a database migrated with that script is one `connect` treats as up to date.
+`SqliteMigrator` is the same API without `async`.
+
 `PgDatabaseConfig` exposes only `{ max_connections: u32 }`:
 
 ```rust

@@ -14,21 +14,10 @@ use eventuary_core::{Error, Result};
 
 use crate::database::SqliteConn;
 use crate::error::{join, poisoned, store};
+use crate::migration::{Migration, SqliteSchema, migrations};
 use crate::relation::SqliteRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const WATERMARK_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {watermarks} (
-    key        TEXT NOT NULL PRIMARY KEY,
-    ts         TEXT NOT NULL,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-"#;
-
-const WATERMARK_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: WATERMARK_STORE_0001_INIT_SQL,
-}];
+pub(crate) const WATERMARK_STORE_MIGRATIONS: &[Migration] = migrations!("watermark": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct SqliteWatermarkStoreConfig {
@@ -62,26 +51,21 @@ impl SqliteWatermarkStore {
         Ok(Self::new(conn, config))
     }
 
-    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteWatermarkStoreConfig) -> Result<()> {
-        let guard = conn.lock().map_err(poisoned)?;
-        crate::schema::apply_schema(
-            &guard,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &SqliteWatermarkStoreConfig) -> SqliteSchema {
+        SqliteSchema::new(
             WATERMARK_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{watermarks}",
-                relation: &config.relation,
-            }],
+            &[("{watermarks}", &config.relation)],
         )
     }
 
+    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteWatermarkStoreConfig) -> Result<()> {
+        let guard = conn.lock().map_err(poisoned)?;
+        Self::schema(config).apply(&guard)
+    }
+
     pub fn schema_sql(config: &SqliteWatermarkStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            WATERMARK_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{watermarks}",
-                relation: &config.relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

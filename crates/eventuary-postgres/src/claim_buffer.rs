@@ -14,32 +14,11 @@ use eventuary_core::io::reader::claim_buffer::{ClaimedBufferEntry, ClaimedBuffer
 use eventuary_core::{Error, Event, Result, SerializedEvent};
 
 use crate::error::store;
+use crate::migration::{Migration, PgSchema, migrations};
 use crate::relation::PgRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const CLAIMED_BUFFER_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {buffer_claims} (
-    id              BIGSERIAL    PRIMARY KEY,
-    event           JSONB        NOT NULL,
-    claimed_by      TEXT         NULL,
-    attempts        INT          NOT NULL DEFAULT 0,
-    claimed_until   TIMESTAMPTZ  NULL,
-    created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_buffer_claims_pending
-ON {buffer_claims} (claimed_until, id)
-WHERE claimed_by IS NULL OR claimed_until IS NULL;
-
-CREATE INDEX IF NOT EXISTS idx_buffer_claims_visibility
-ON {buffer_claims} (claimed_until)
-WHERE claimed_by IS NOT NULL;
-"#;
-
-const CLAIMED_BUFFER_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: CLAIMED_BUFFER_STORE_0001_INIT_SQL,
-}];
+pub(crate) const CLAIMED_BUFFER_STORE_MIGRATIONS: &[Migration] =
+    migrations!("claim_buffer": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct PgClaimedBufferStoreConfig {
@@ -82,26 +61,20 @@ impl PgClaimedBufferStore {
         Ok(Self::new(pool, config))
     }
 
-    pub async fn prepare_schema(pool: &PgPool, config: &PgClaimedBufferStoreConfig) -> Result<()> {
-        crate::schema::apply_schema(
-            pool,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &PgClaimedBufferStoreConfig) -> PgSchema {
+        PgSchema::new(
             CLAIMED_BUFFER_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{buffer_claims}",
-                relation: &config.relation,
-            }],
+            &[("{buffer_claims}", &config.relation)],
         )
-        .await
+    }
+
+    pub async fn prepare_schema(pool: &PgPool, config: &PgClaimedBufferStoreConfig) -> Result<()> {
+        Self::schema(config).apply(pool).await
     }
 
     pub fn schema_sql(config: &PgClaimedBufferStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            CLAIMED_BUFFER_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{buffer_claims}",
-                relation: &config.relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

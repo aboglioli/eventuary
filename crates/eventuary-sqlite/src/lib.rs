@@ -12,7 +12,9 @@
 //!
 //! Schema setup is component-owned. Each component exposes a `Component::schema_sql(config)`
 //! method (`SqliteWriter::schema_sql`, `SqliteCheckpointStore::schema_sql`, etc.) and
-//! `Component::prepare_schema(conn, config)` to apply it.
+//! `Component::prepare_schema(conn, config)` to apply it. Applied migrations are recorded
+//! in the table `eventuary_migrations`; [`migration::SqliteMigrator`] reports or prints the
+//! pending ones of several components.
 //! `SqliteDatabase::open(...)` only opens a connection and does not create Eventuary tables.
 //!
 //! Also ships sqlite-backed implementations of the IO store traits:
@@ -29,10 +31,10 @@ pub mod database;
 pub mod dedupe;
 mod error;
 mod event_log;
+pub mod migration;
 pub mod multiplexer;
 pub mod partitioning;
 pub mod reader;
 pub mod relation;
-mod schema;
 pub mod watermark;
 pub mod writer;

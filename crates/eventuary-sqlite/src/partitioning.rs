@@ -11,7 +11,8 @@ use eventuary_core::{Error, Result, SerializedEvent, SerializedPayload};
 
 use crate::database::SqliteConn;
 use crate::error::{join, poisoned, store};
-use crate::event_log::{SqliteEventLogSchema, SqliteEventLogSchemaConfig, decode_version};
+use crate::event_log::{self, decode_version};
+use crate::migration::SqliteSchema;
 use crate::relation::SqliteRelationName;
 
 pub struct SqlitePartitionBackfillConfig {
@@ -77,20 +78,18 @@ impl SqlitePartitionBackfill {
         Ok(Self::new(conn, config))
     }
 
+    /// The event log table and the migrations that build it.
+    pub fn schema(config: &SqlitePartitionBackfillConfig) -> SqliteSchema {
+        event_log::schema(&config.events_relation)
+    }
+
     pub fn prepare_schema(conn: &SqliteConn, config: &SqlitePartitionBackfillConfig) -> Result<()> {
         let guard = conn.lock().map_err(poisoned)?;
-        SqliteEventLogSchema::prepare(
-            &guard,
-            &SqliteEventLogSchemaConfig {
-                events_relation: config.events_relation.clone(),
-            },
-        )
+        Self::schema(config).apply(&guard)
     }
 
     pub fn schema_sql(config: &SqlitePartitionBackfillConfig) -> String {
-        SqliteEventLogSchema::schema_sql(&SqliteEventLogSchemaConfig {
-            events_relation: config.events_relation.clone(),
-        })
+        Self::schema(config).sql()
     }
 
     pub async fn run(&self) -> Result<BackfillReport> {

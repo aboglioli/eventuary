@@ -13,22 +13,11 @@ use eventuary_core::Result;
 use eventuary_core::io::handler::{MultiplexerKey, MultiplexerStore};
 
 use crate::error::store;
+use crate::migration::{Migration, PgSchema, migrations};
 use crate::relation::PgRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const MULTIPLEXER_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {multiplexer_completions} (
-    event_id      UUID        NOT NULL,
-    subscriber_id TEXT        NOT NULL,
-    completed_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (event_id, subscriber_id)
-);
-"#;
-
-const MULTIPLEXER_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: MULTIPLEXER_STORE_0001_INIT_SQL,
-}];
+pub(crate) const MULTIPLEXER_STORE_MIGRATIONS: &[Migration] =
+    migrations!("multiplexer": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct PgMultiplexerStoreConfig {
@@ -63,26 +52,20 @@ impl PgMultiplexerStore {
         Ok(Self::new(pool, config))
     }
 
-    pub async fn prepare_schema(pool: &PgPool, config: &PgMultiplexerStoreConfig) -> Result<()> {
-        crate::schema::apply_schema(
-            pool,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &PgMultiplexerStoreConfig) -> PgSchema {
+        PgSchema::new(
             MULTIPLEXER_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{multiplexer_completions}",
-                relation: &config.relation,
-            }],
+            &[("{multiplexer_completions}", &config.relation)],
         )
-        .await
+    }
+
+    pub async fn prepare_schema(pool: &PgPool, config: &PgMultiplexerStoreConfig) -> Result<()> {
+        Self::schema(config).apply(pool).await
     }
 
     pub fn schema_sql(config: &PgMultiplexerStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            MULTIPLEXER_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{multiplexer_completions}",
-                relation: &config.relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

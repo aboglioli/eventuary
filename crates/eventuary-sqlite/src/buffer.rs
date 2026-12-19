@@ -15,24 +15,10 @@ use eventuary_core::{Error, Event, Result, SerializedEvent};
 
 use crate::database::SqliteConn;
 use crate::error::{join, poisoned, store};
+use crate::migration::{Migration, SqliteSchema, migrations};
 use crate::relation::SqliteRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const BUFFER_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {buffer_entries} (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    event     TEXT    NOT NULL,
-    cursor    TEXT    NOT NULL,
-    pushed_at TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_buffer_entries_pushed_at ON {buffer_entries} (pushed_at);
-"#;
-
-const BUFFER_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: BUFFER_STORE_0001_INIT_SQL,
-}];
+pub(crate) const BUFFER_STORE_MIGRATIONS: &[Migration] = migrations!("buffer": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct SqliteBufferStoreConfig {
@@ -86,26 +72,21 @@ impl<C> SqliteBufferStore<C> {
         Ok(Self::new(conn, config))
     }
 
-    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteBufferStoreConfig) -> Result<()> {
-        let guard = conn.lock().map_err(poisoned)?;
-        crate::schema::apply_schema(
-            &guard,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &SqliteBufferStoreConfig) -> SqliteSchema {
+        SqliteSchema::new(
             BUFFER_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{buffer_entries}",
-                relation: &config.relation,
-            }],
+            &[("{buffer_entries}", &config.relation)],
         )
     }
 
+    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteBufferStoreConfig) -> Result<()> {
+        let guard = conn.lock().map_err(poisoned)?;
+        Self::schema(config).apply(&guard)
+    }
+
     pub fn schema_sql(config: &SqliteBufferStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            BUFFER_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{buffer_entries}",
-                relation: &config.relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

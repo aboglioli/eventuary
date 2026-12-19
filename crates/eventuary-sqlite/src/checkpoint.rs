@@ -8,24 +8,10 @@ use eventuary_core::{Error, Result};
 
 use crate::database::SqliteConn;
 use crate::error::{join, poisoned, store};
+use crate::migration::{Migration, SqliteSchema, migrations};
 use crate::relation::SqliteRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const CHECKPOINT_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {offsets} (
-    consumer_group_id TEXT NOT NULL,
-    stream_id         TEXT NOT NULL,
-    cursor_id         TEXT NOT NULL,
-    cursor            TEXT NOT NULL,
-    cursor_order      BLOB NOT NULL,
-    PRIMARY KEY (consumer_group_id, stream_id, cursor_id)
-);
-"#;
-
-const CHECKPOINT_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: CHECKPOINT_STORE_0001_INIT_SQL,
-}];
+pub(crate) const CHECKPOINT_STORE_MIGRATIONS: &[Migration] = migrations!("checkpoint": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct SqliteCheckpointStoreConfig {
@@ -71,26 +57,21 @@ impl<C> SqliteCheckpointStore<C> {
         Ok(Self::new(conn, config))
     }
 
-    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteCheckpointStoreConfig) -> Result<()> {
-        let guard = conn.lock().map_err(poisoned)?;
-        crate::schema::apply_schema(
-            &guard,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &SqliteCheckpointStoreConfig) -> SqliteSchema {
+        SqliteSchema::new(
             CHECKPOINT_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{offsets}",
-                relation: &config.offsets_relation,
-            }],
+            &[("{offsets}", &config.offsets_relation)],
         )
     }
 
+    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteCheckpointStoreConfig) -> Result<()> {
+        let guard = conn.lock().map_err(poisoned)?;
+        Self::schema(config).apply(&guard)
+    }
+
     pub fn schema_sql(config: &SqliteCheckpointStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            CHECKPOINT_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{offsets}",
-                relation: &config.offsets_relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

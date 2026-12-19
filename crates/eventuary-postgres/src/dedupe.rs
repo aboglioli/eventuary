@@ -12,20 +12,10 @@ use eventuary_core::io::reader::DedupeStore;
 use eventuary_core::{Event, Result};
 
 use crate::error::store;
+use crate::migration::{Migration, PgSchema, migrations};
 use crate::relation::PgRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const DEDUPE_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {dedupe_keys} (
-    event_id     UUID        NOT NULL PRIMARY KEY,
-    processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-"#;
-
-const DEDUPE_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: DEDUPE_STORE_0001_INIT_SQL,
-}];
+pub(crate) const DEDUPE_STORE_MIGRATIONS: &[Migration] = migrations!("dedupe": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct PgDedupeStoreConfig {
@@ -59,26 +49,20 @@ impl PgDedupeStore {
         Ok(Self::new(pool, config))
     }
 
-    pub async fn prepare_schema(pool: &PgPool, config: &PgDedupeStoreConfig) -> Result<()> {
-        crate::schema::apply_schema(
-            pool,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &PgDedupeStoreConfig) -> PgSchema {
+        PgSchema::new(
             DEDUPE_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{dedupe_keys}",
-                relation: &config.relation,
-            }],
+            &[("{dedupe_keys}", &config.relation)],
         )
-        .await
+    }
+
+    pub async fn prepare_schema(pool: &PgPool, config: &PgDedupeStoreConfig) -> Result<()> {
+        Self::schema(config).apply(pool).await
     }
 
     pub fn schema_sql(config: &PgDedupeStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            DEDUPE_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{dedupe_keys}",
-                relation: &config.relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

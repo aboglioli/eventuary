@@ -11,7 +11,8 @@ use eventuary_core::partition::{
 use eventuary_core::{Error, Event, Result, SerializedEvent};
 
 use crate::error::store;
-use crate::event_log::{PgEventLogSchema, PgEventLogSchemaConfig};
+use crate::event_log;
+use crate::migration::PgSchema;
 use crate::relation::PgRelationName;
 
 const MAX_EVENTS_PER_STATEMENT: usize = 1000;
@@ -86,20 +87,17 @@ impl PgWriter {
         Ok(Self::new_with_config(pool, config))
     }
 
+    /// The event log table and the migrations that build it.
+    pub fn schema(config: &PgWriterConfig) -> PgSchema {
+        event_log::schema(&config.events_relation)
+    }
+
     pub async fn prepare_schema(pool: &PgPool, config: &PgWriterConfig) -> Result<()> {
-        PgEventLogSchema::prepare(
-            pool,
-            &PgEventLogSchemaConfig {
-                events_relation: config.events_relation.clone(),
-            },
-        )
-        .await
+        Self::schema(config).apply(pool).await
     }
 
     pub fn schema_sql(config: &PgWriterConfig) -> String {
-        PgEventLogSchema::schema_sql(&PgEventLogSchemaConfig {
-            events_relation: config.events_relation.clone(),
-        })
+        Self::schema(config).sql()
     }
 
     pub fn new_with_config(pool: PgPool, config: PgWriterConfig) -> Self {

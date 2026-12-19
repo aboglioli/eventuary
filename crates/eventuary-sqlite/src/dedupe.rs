@@ -13,20 +13,10 @@ use eventuary_core::{Event, Result};
 
 use crate::database::SqliteConn;
 use crate::error::{join, poisoned, store};
+use crate::migration::{Migration, SqliteSchema, migrations};
 use crate::relation::SqliteRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const DEDUPE_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {dedupe_keys} (
-    event_id     TEXT NOT NULL PRIMARY KEY,
-    processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-"#;
-
-const DEDUPE_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: DEDUPE_STORE_0001_INIT_SQL,
-}];
+pub(crate) const DEDUPE_STORE_MIGRATIONS: &[Migration] = migrations!("dedupe": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct SqliteDedupeStoreConfig {
@@ -60,26 +50,21 @@ impl SqliteDedupeStore {
         Ok(Self::new(conn, config))
     }
 
-    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteDedupeStoreConfig) -> Result<()> {
-        let guard = conn.lock().map_err(poisoned)?;
-        crate::schema::apply_schema(
-            &guard,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &SqliteDedupeStoreConfig) -> SqliteSchema {
+        SqliteSchema::new(
             DEDUPE_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{dedupe_keys}",
-                relation: &config.relation,
-            }],
+            &[("{dedupe_keys}", &config.relation)],
         )
     }
 
+    pub fn prepare_schema(conn: &SqliteConn, config: &SqliteDedupeStoreConfig) -> Result<()> {
+        let guard = conn.lock().map_err(poisoned)?;
+        Self::schema(config).apply(&guard)
+    }
+
     pub fn schema_sql(config: &SqliteDedupeStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            DEDUPE_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{dedupe_keys}",
-                relation: &config.relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

@@ -28,7 +28,8 @@ use crate::coordinator::SqlitePartitionCoordinator;
 use crate::error::{join, poisoned, store};
 
 use crate::database::SqliteConn;
-use crate::event_log::{SqliteEventLogSchema, SqliteEventLogSchemaConfig, decode_version};
+use crate::event_log::{self, decode_version};
+use crate::migration::SqliteSchema;
 use crate::relation::SqliteRelationName;
 
 #[derive(
@@ -185,20 +186,18 @@ impl SqliteReader {
         Ok(Self::new(conn, config))
     }
 
+    /// The event log table and the migrations that build it.
+    pub fn schema(config: &SqliteReaderConfig) -> SqliteSchema {
+        event_log::schema(&config.events_relation)
+    }
+
     pub fn prepare_schema(conn: &SqliteConn, config: &SqliteReaderConfig) -> Result<()> {
         let guard = conn.lock().map_err(poisoned)?;
-        SqliteEventLogSchema::prepare(
-            &guard,
-            &SqliteEventLogSchemaConfig {
-                events_relation: config.events_relation.clone(),
-            },
-        )
+        Self::schema(config).apply(&guard)
     }
 
     pub fn schema_sql(config: &SqliteReaderConfig) -> String {
-        SqliteEventLogSchema::schema_sql(&SqliteEventLogSchemaConfig {
-            events_relation: config.events_relation.clone(),
-        })
+        Self::schema(config).sql()
     }
 
     pub fn new(conn: SqliteConn, config: SqliteReaderConfig) -> Self {

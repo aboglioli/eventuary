@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS {watermarks} (
+    key        TEXT NOT NULL PRIMARY KEY,
+    ts         TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

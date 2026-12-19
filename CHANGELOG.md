@@ -12,6 +12,14 @@ from one replays everything written since the upgrade.
 
 ### Added
 
+- `PgMigrator` and `SqliteMigrator` (`eventuary::postgres::migration`,
+  `eventuary::sqlite::migration`) report which migrations are pending for the
+  components you list, print them as a script together with their ledger rows,
+  or apply them. Every SQL component has a `schema(config)` function that
+  returns its migrations for the configured relation names.
+- The ledger keeps a checksum of each applied migration. `connect` returns
+  `Error::Config` when an applied migration's file has changed, when the ledger
+  skips a migration, or when it lists one the running release does not know.
 - PostgreSQL and SQLite record applied migrations in a table named
   `eventuary_migrations`, in the schema of the component's tables. Each migration
   runs once, in a transaction with its ledger row, and concurrent `connect` calls

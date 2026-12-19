@@ -13,7 +13,9 @@
 //! method (`PgWriter::schema_sql`, `PgReader::schema_sql`, `PgCheckpointStore::schema_sql`, …)
 //! to generate DDL, and the corresponding `Component::connect(pool, config).await` or
 //! `Component::prepare_schema(pool, config).await` to apply it. Applied migrations are
-//! recorded in the table `eventuary_migrations`, so each one runs once.
+//! recorded in the table `eventuary_migrations`, so each one runs once. The [`migration`]
+//! module reports or prints the pending migrations of several components
+//! ([`migration::PgMigrator`]).
 //!
 //! `PgDatabase::connect(...)` only opens a pool and does not create Eventuary tables.
 
@@ -25,10 +27,10 @@ pub mod database;
 pub mod dedupe;
 mod error;
 mod event_log;
+pub mod migration;
 pub mod multiplexer;
 pub mod partitioning;
 pub mod reader;
 pub mod relation;
-mod schema;
 pub mod watermark;
 pub mod writer;
