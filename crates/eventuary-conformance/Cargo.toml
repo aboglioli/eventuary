@@ -4,6 +4,7 @@ description = "Backend conformance test suite for eventuary"
 keywords = ["events", "testing", "conformance"]
 categories = ["asynchronous", "development-tools::testing"]
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 repository.workspace = true

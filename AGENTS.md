@@ -1659,7 +1659,7 @@ The workflow verifies the tag matches `workspace.package.version`, runs
 fmt + clippy + unit tests, then publishes in three tiers:
 
 1. `eventuary-core` (waits 60s for crates.io index to settle).
-2. `eventuary-memory`, `eventuary-sqlite`, `eventuary-postgres`,
+2. `eventuary-memory`, `eventuary-fs`, `eventuary-sqlite`, `eventuary-postgres`,
    `eventuary-aws`, `eventuary-kafka` — all depend on `eventuary-core` only.
 3. `eventuary` umbrella — depends on `eventuary-core` plus every backend
    crate via optional features.
