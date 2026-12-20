@@ -13,8 +13,9 @@ from one replays everything written since the upgrade.
 **Rolling deploys, from this release on:** an instance fails in `connect` with
 `Error::Config` when a later release has already migrated the database, because
 the ledger lists a migration it does not know. Once a rollout has started, an
-instance of the previous release cannot restart; finish the rollout or roll the
-schema back first. 0.3.0 has no ledger and does not make this check.
+instance of the previous release cannot restart, and there are no down
+migrations, so the rollout has to finish. 0.3.0 has no ledger and does not make
+this check.
 
 ### Added
 
