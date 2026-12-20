@@ -10,11 +10,11 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 release first. It stores cursors without `tx_id`, and a new reader that resumes
 from one replays everything written since the upgrade.
 
-**Rolling deploys:** an instance of an earlier release that restarts after a
-newer one has migrated the database fails in `connect` with `Error::Config`,
-because the ledger lists a migration it does not know. Finish the rollout
-instead of restarting old instances, or apply the migrations ahead of it with
-`PgMigrator` / `SqliteMigrator`.
+**Rolling deploys, from this release on:** an instance fails in `connect` with
+`Error::Config` when a later release has already migrated the database, because
+the ledger lists a migration it does not know. Once a rollout has started, an
+instance of the previous release cannot restart; finish the rollout or roll the
+schema back first. 0.3.0 has no ledger and does not make this check.
 
 ### Added
 
