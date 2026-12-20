@@ -18,4 +18,35 @@ CREATE TABLE IF NOT EXISTS {events} (
     spec_version INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_events_timestamp ON {events} (timestamp);
+-- Earlier releases gave these indexes the same names whatever the table was called.
+DO $$
+DECLARE
+    legacy record;
+BEGIN
+    FOR legacy IN
+        SELECT n.nspname AS schema, c.relname AS name
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE i.indrelid = '{events}'::regclass
+          AND c.relname IN (
+              'idx_events_timestamp',
+              'idx_events_tx_sequence',
+              'idx_events_org_tx_sequence',
+              'idx_events_org_topic_tx_sequence',
+              'idx_events_org_namespace_tx_sequence',
+              'idx_events_org_namespace_key_tx_sequence',
+              'idx_events_partition_count_id_tx_sequence',
+              'idx_events_org_ns_partition_count_id_tx_sequence'
+          )
+    LOOP
+        EXECUTE format(
+            'ALTER INDEX %I.%I RENAME TO %I',
+            legacy.schema,
+            legacy.name,
+            '{events_name}_' || substr(legacy.name, length('idx_events_') + 1) || '_idx'
+        );
+    END LOOP;
+END $$;
+
+CREATE INDEX IF NOT EXISTS "{events_name}_timestamp_idx" ON {events} (timestamp);

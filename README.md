@@ -1239,6 +1239,14 @@ instead of migrating when a recorded migration's file has changed, when the
 ledger skips one, or when it lists a migration the running release does not
 know, which means a newer release already migrated the database.
 
+Index names start with the table's name (`events_tx_sequence_idx`,
+`audit_events_tx_sequence_idx`), so two event logs, buffers or coordinators in
+one schema or SQLite file each get their own. Earlier releases used one fixed
+name per index (`idx_events_...`), which left a second table without indexes.
+The first `connect` of this release renames those indexes on PostgreSQL and
+builds them again on SQLite. On PostgreSQL an index name longer than 63 bytes is
+rejected with `Error::Config`; pick a shorter table name.
+
 To migrate ahead of the deploy, or to see what a release would change, build a
 migrator from the components you use:
 
@@ -1360,7 +1368,7 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
   `EventFilter::metadata` into the `WHERE` clause. `tx_id` is the id of the
   transaction that wrote the row, and the reader only returns rows whose
   transaction has finished, so a row that commits late is never skipped. The
-  event log schema carries `idx_events_org_namespace_key_tx_sequence` for keyed
+  event log schema carries `events_org_namespace_key_tx_sequence_idx` for keyed
   reads. Upgrading an existing large table blocks writes, not reads, while the
   indexes build.
 - Because the horizon is the oldest transaction still running in the whole

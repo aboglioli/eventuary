@@ -36,6 +36,15 @@ this check.
 
 ### Fixed
 
+- A second event log, buffer, claim buffer or partition coordinator in the same
+  PostgreSQL schema or SQLite file now gets its indexes. Index names were fixed
+  (`idx_events_...`), so `CREATE INDEX IF NOT EXISTS` skipped them for every
+  table after the first. They now start with the table's name
+  (`events_tx_sequence_idx`). On the first `connect`, PostgreSQL renames the
+  existing indexes without rebuilding them; SQLite drops the old names and
+  builds the indexes again, which takes time on a large file. A PostgreSQL index
+  name over 63 bytes is rejected with `Error::Config`.
+
 - `PgReader` returns `Error::Config` when the event log holds transaction ids the
   cluster has not reached, which happens after a dump is restored into another
   cluster. Those rows would otherwise stay undelivered without an error. The

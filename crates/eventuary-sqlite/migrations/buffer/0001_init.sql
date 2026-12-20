@@ -5,4 +5,6 @@ CREATE TABLE IF NOT EXISTS {buffer_entries} (
     pushed_at TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_buffer_entries_pushed_at ON {buffer_entries} (pushed_at);
+DROP INDEX IF EXISTS idx_buffer_entries_pushed_at;
+
+CREATE INDEX IF NOT EXISTS "{buffer_entries_name}_pushed_at_idx" ON {buffer_entries} (pushed_at);

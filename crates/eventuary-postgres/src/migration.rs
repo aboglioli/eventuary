@@ -21,6 +21,10 @@ const LEDGER_TABLE: &str = "eventuary_migrations";
 
 const SCHEMA_LOCK_KEY: i64 = 0x6576_656e_7475_6172;
 
+const MAX_IDENTIFIER_BYTES: usize = 63;
+
+const INDEX_NAME_PREFIX: &str = "INDEX IF NOT EXISTS \"";
+
 /// One numbered SQL file of a component. The SQL must be idempotent: it also runs on a
 /// database whose tables predate the ledger, and again after its tables were dropped.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +127,7 @@ impl PgSchema {
                     .iter()
                     .fold(migration.sql.to_owned(), |sql, (token, relation)| {
                         sql.replace(token, &relation.render())
+                            .replace(&table_name_token(token), relation.table())
                     }),
             })
             .collect();
@@ -228,6 +233,7 @@ impl PgSchema {
     /// The migrations still to apply, once the ledger is known to be a prefix of this
     /// release's list with unchanged files.
     fn pending(&self, applied: &[AppliedMigration]) -> Result<&[RenderedMigration]> {
+        self.reject_truncated_index_names()?;
         for (position, recorded) in applied.iter().enumerate() {
             if !self.migrations.iter().any(|m| m.name == recorded.name) {
                 return Err(Error::Config(format!(
@@ -252,6 +258,26 @@ impl PgSchema {
             }
         }
         Ok(&self.migrations[applied.len()..])
+    }
+
+    /// PostgreSQL cuts an identifier at 63 bytes without an error. Two index names cut
+    /// to the same bytes would leave the second index uncreated.
+    fn reject_truncated_index_names(&self) -> Result<()> {
+        let too_long = self
+            .migrations
+            .iter()
+            .flat_map(|migration| migration.sql.split(INDEX_NAME_PREFIX).skip(1))
+            .filter_map(|rest| rest.split('"').next())
+            .find(|name| name.len() > MAX_IDENTIFIER_BYTES);
+        match too_long {
+            Some(name) => Err(Error::Config(format!(
+                "index name {name} of {} is {} bytes and PostgreSQL keeps {MAX_IDENTIFIER_BYTES}: \
+                 use a shorter table name",
+                self.component,
+                name.len()
+            ))),
+            None => Ok(()),
+        }
     }
 
     async fn prepare_ledger(&self, conn: &mut PgConnection) -> Result<()> {
@@ -417,6 +443,12 @@ fn checksum(sql: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// `{events}` renders the relation; `{events_name}` renders its bare table name, which
+/// index names are built from so that two tables of one component never share one.
+fn table_name_token(token: &str) -> String {
+    format!("{}_name}}", token.trim_end_matches('}'))
+}
+
 fn push_statements(script: &mut String, sql: &str) {
     script.push_str(sql);
     if !script.ends_with('\n') {
@@ -480,6 +512,43 @@ mod tests {
                     .map_or_else(|| "unknown".to_owned(), |m| m.checksum.clone()),
             })
             .collect()
+    }
+
+    const INDEXED: &[Migration] = &[Migration {
+        name: "0001_init",
+        sql: "CREATE INDEX IF NOT EXISTS \"{orders_name}_total_idx\" ON {orders} (total);\n",
+    }];
+
+    #[test]
+    fn index_names_follow_the_table_name() {
+        let relation = PgRelationName::new("shop.archived_orders").unwrap();
+        let schema = PgSchema::new(INDEXED, &[("{orders}", &relation)]);
+
+        assert_eq!(
+            schema.sql(),
+            "CREATE SCHEMA IF NOT EXISTS \"shop\";\n\
+             CREATE INDEX IF NOT EXISTS \"archived_orders_total_idx\" \
+             ON \"shop\".\"archived_orders\" (total);\n"
+        );
+    }
+
+    #[test]
+    fn an_index_name_that_postgres_would_truncate_is_rejected() {
+        let relation = PgRelationName::new("o".repeat(54)).unwrap();
+        let schema = PgSchema::new(INDEXED, &[("{orders}", &relation)]);
+
+        let error = schema.pending(&[]).unwrap_err();
+
+        assert!(matches!(error, Error::Config(message) if message.contains("64 bytes")));
+    }
+
+    #[test]
+    fn the_longest_index_name_fits_beside_the_default_table_names() {
+        let relation = PgRelationName::new("events").unwrap();
+        let schema = crate::event_log::schema(&relation);
+
+        assert!(schema.pending(&[]).is_ok());
+        assert!(schema.sql().contains("\"events_tx_sequence_idx\""));
     }
 
     fn pending_names(schema: &PgSchema, applied: &[AppliedMigration]) -> Result<Vec<&'static str>> {

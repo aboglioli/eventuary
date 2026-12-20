@@ -6,7 +6,9 @@ CREATE TABLE IF NOT EXISTS {consumers} (
     PRIMARY KEY (consumer_group_id, stream_id, owner_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_event_stream_consumers_group_stream_lease
+DROP INDEX IF EXISTS idx_event_stream_consumers_group_stream_lease;
+
+CREATE INDEX IF NOT EXISTS "{consumers_name}_group_stream_lease_idx"
 ON {consumers} (consumer_group_id, stream_id, lease_until);
 
 CREATE TABLE IF NOT EXISTS {partitions} (
@@ -21,8 +23,11 @@ CREATE TABLE IF NOT EXISTS {partitions} (
     PRIMARY KEY (consumer_group_id, stream_id, partition_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_event_stream_partitions_group_stream_owner
+DROP INDEX IF EXISTS idx_event_stream_partitions_group_stream_owner;
+DROP INDEX IF EXISTS idx_event_stream_partitions_group_stream_count;
+
+CREATE INDEX IF NOT EXISTS "{partitions_name}_group_stream_owner_idx"
 ON {partitions} (consumer_group_id, stream_id, owner_id);
 
-CREATE INDEX IF NOT EXISTS idx_event_stream_partitions_group_stream_count
+CREATE INDEX IF NOT EXISTS "{partitions_name}_group_stream_count_idx"
 ON {partitions} (consumer_group_id, stream_id, partition_count, partition_id);

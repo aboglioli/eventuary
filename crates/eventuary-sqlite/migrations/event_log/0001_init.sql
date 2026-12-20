@@ -18,15 +18,22 @@ CREATE TABLE IF NOT EXISTS {events} (
     spec_version INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_events_org_seq ON {events} (organization, sequence);
-CREATE INDEX IF NOT EXISTS idx_events_org_ns_seq ON {events} (organization, namespace, sequence);
-CREATE INDEX IF NOT EXISTS idx_events_org_topic_seq ON {events} (organization, topic, sequence);
-CREATE INDEX IF NOT EXISTS idx_events_timestamp ON {events} (timestamp);
+DROP INDEX IF EXISTS idx_events_org_seq;
+DROP INDEX IF EXISTS idx_events_org_ns_seq;
+DROP INDEX IF EXISTS idx_events_org_topic_seq;
+DROP INDEX IF EXISTS idx_events_timestamp;
+DROP INDEX IF EXISTS idx_events_partition_count_id_sequence;
+DROP INDEX IF EXISTS idx_events_org_ns_partition_count_id_sequence;
 
-CREATE INDEX IF NOT EXISTS idx_events_partition_count_id_sequence
+CREATE INDEX IF NOT EXISTS "{events_name}_org_seq_idx" ON {events} (organization, sequence);
+CREATE INDEX IF NOT EXISTS "{events_name}_org_ns_seq_idx" ON {events} (organization, namespace, sequence);
+CREATE INDEX IF NOT EXISTS "{events_name}_org_topic_seq_idx" ON {events} (organization, topic, sequence);
+CREATE INDEX IF NOT EXISTS "{events_name}_timestamp_idx" ON {events} (timestamp);
+
+CREATE INDEX IF NOT EXISTS "{events_name}_partition_count_id_sequence_idx"
 ON {events} (partition_count, partition_id, sequence)
 WHERE partition_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_events_org_ns_partition_count_id_sequence
+CREATE INDEX IF NOT EXISTS "{events_name}_org_ns_partition_count_id_sequence_idx"
 ON {events} (organization, namespace, partition_count, partition_id, sequence)
 WHERE partition_id IS NOT NULL;
