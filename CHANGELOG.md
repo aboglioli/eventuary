@@ -31,7 +31,9 @@ from one replays everything written since the upgrade.
 
 - `PgReader` returns `Error::Config` when the event log holds transaction ids the
   cluster has not reached, which happens after a dump is restored into another
-  cluster. Those rows would otherwise stay undelivered without an error.
+  cluster. Those rows would otherwise stay undelivered without an error. The
+  README describes how to move the cluster's counter past them, with
+  `pg_resetwal` or with plain SQL on a managed service.
 
 - `PgReader` and `SqliteReader` redeliver a nacked event once and then wait for
   it to be settled. They used to send it again without waiting, until one of the
