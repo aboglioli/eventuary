@@ -323,3 +323,36 @@ async fn reader_rejects_events_copied_from_a_cluster_with_higher_transaction_ids
         "expected a configuration error"
     );
 }
+
+#[tokio::test]
+async fn reader_delivers_copied_events_once_the_transaction_counter_has_passed_them() {
+    let (_container, pool) = start_postgres().await;
+    let writer = PgWriter::new(pool.clone());
+    writer.write(&event("copied")).await.unwrap();
+    sqlx::query("UPDATE events SET tx_id = pg_current_xact_id()::text::bigint + 5000")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::raw_sql(
+        "DO $$ \
+         DECLARE target bigint := (SELECT max(tx_id) FROM events); \
+         BEGIN \
+             WHILE pg_current_xact_id()::text::bigint <= target LOOP \
+                 COMMIT; \
+             END LOOP; \
+         END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    writer.write(&event("written-after")).await.unwrap();
+
+    let mut stream = reader(&pool)
+        .read(subscription(StartFrom::Earliest, StopAt::Never))
+        .await
+        .unwrap();
+
+    assert_eq!(next_key(&mut stream).await, "copied");
+    assert_eq!(next_key(&mut stream).await, "written-after");
+}

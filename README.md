@@ -1339,12 +1339,28 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
 - Transaction ids belong to one cluster. After restoring a dump into another
   cluster, or copying the events with logical replication, the rows can carry
   ids the new cluster has not reached, and `PgReader` returns `Error::Config`.
-  Before opening the new cluster to writers, stop it and run
-  `pg_resetwal --epoch=N`, with `N` greater than `max(tx_id) >> 32` in the event
-  log. Rows and stored cursors then stay valid as they are. Do this after every
-  such copy: the reader cannot detect it once the new counter has passed the
-  copied ids. `pg_upgrade` and physical replication keep the counter and need
-  nothing.
+  Before opening the new cluster to writers, move its transaction counter past
+  the copied ids. Rows and stored cursors then stay valid as they are. Where you
+  can stop the server, run `pg_resetwal --epoch=N`, with `N` greater than
+  `max(tx_id) >> 32` in the event log. On a managed service, which has no
+  `pg_resetwal`, consume the ids from a session that is not inside a
+  transaction:
+
+  ```sql
+  DO $$
+  DECLARE
+      target bigint := (SELECT max(tx_id) FROM events);
+  BEGIN
+      WHILE pg_current_xact_id()::text::bigint <= target LOOP
+          COMMIT;
+      END LOOP;
+  END $$;
+  ```
+
+  Each pass takes one transaction id, a few hundred thousand per second, so a
+  gap of a billion ids takes in the order of an hour. Do one or the other after every such
+  copy: the reader cannot detect it once the new counter has passed the copied
+  ids. `pg_upgrade` and physical replication keep the counter and need nothing.
 - A `PgCursor` stored by an earlier release has no `tx_id` and reads back as
   transaction `0`, which sorts before every row written since the upgrade, so
   its checkpoint resumes exactly where it stopped. Stop readers of the earlier

@@ -819,8 +819,10 @@ Columns follow one order in every table: identity and keys first, then the conte
   sequence-ordered ones of 0.3.0.
 - `resolve_initial_position` returns `Error::Config` when a visible row has a
   `tx_id` the cluster has not handed out: the rows were copied from another
-  cluster and would stay above the horizon. `pg_resetwal --epoch` is the recovery,
-  because it keeps rows and stored cursors comparable; resetting `tx_id` to `0`
+  cluster and would stay above the horizon. The recovery moves the cluster's counter past
+  those ids (`pg_resetwal --epoch`, or a `DO` loop that commits once per id where
+  the server cannot be stopped), because that keeps rows and stored cursors
+  comparable; resetting `tx_id` to `0`
   would put late commits behind existing cursors.
 - `PgReader` orders and resumes by `(tx_id, sequence)` and only returns rows
   with `tx_id` below `pg_snapshot_xmin(pg_current_snapshot())`. `tx_id` is

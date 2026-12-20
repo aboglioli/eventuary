@@ -504,8 +504,8 @@ async fn reject_foreign_transaction_ids(pool: &PgPool, events_relation: &str) ->
     };
     Err(Error::Config(format!(
         "{events_relation} holds events of transaction {}, but this cluster has only reached {}: \
-         the rows come from another cluster; advance the transaction id epoch with \
-         pg_resetwal before reading",
+         the rows come from another cluster; move this cluster's transaction counter past \
+         them before reading",
         row.get::<i64, _>("tx_id"),
         row.get::<i64, _>("next_tx_id"),
     )))
