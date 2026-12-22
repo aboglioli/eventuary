@@ -7,7 +7,7 @@ Eventuary started life as `orchy-events` inside the [orchy](https://github.com/a
 project and was extracted as a standalone library so other Rust projects can
 reuse the same event-sourcing primitives and reader/writer abstractions.
 
-> **Status:** `0.3.0` stable.
+> **Status:** `0.4.0` stable.
 
 ## What Eventuary Provides
 
@@ -36,7 +36,7 @@ The top-level `eventuary` crate is an **umbrella facade**: it re-exports
 feature flag. Typical consumers add a single line to their `Cargo.toml`:
 
 ```toml
-eventuary = { version = "0.3.0", features = ["postgres"] }
+eventuary = { version = "0.4.0", features = ["postgres"] }
 ```
 
 The workspace sets `rust-version = "1.89"`; `eventuary-fs` locks partitions with
@@ -1712,7 +1712,7 @@ to [trusted publishing] is a future improvement.
 # 2. Run `cargo check` so Cargo.lock records the new version.
 # 3. Commit + push (maintainer)
 # 4. Create and publish a GitHub Release targeting main.
-#    Use tag v0.3.0 and title v0.3.0.
+#    Use tag v0.4.0 and title v0.4.0.
 #    For a pre-release, tick "Set as a pre-release"; the workflow listens on
 #    `published`, which fires for pre-releases too.
 # 5. Publish workflow runs automatically from the release event.
