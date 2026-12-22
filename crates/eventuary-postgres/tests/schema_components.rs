@@ -50,29 +50,35 @@ async fn pg_database_connect_creates_no_component_tables() {
 }
 
 #[tokio::test]
-async fn pg_dedupe_connect_creates_only_dedupe_table() {
+async fn pg_dedupe_connect_creates_only_dedupe_table_and_ledger() {
     let (_container, pool, _url) = start_postgres().await;
 
     PgDedupeStore::connect(pool.clone(), PgDedupeStoreConfig::default())
         .await
         .unwrap();
 
-    assert_eq!(table_names(&pool).await, vec!["dedupe_keys".to_owned()]);
+    assert_eq!(
+        table_names(&pool).await,
+        vec!["dedupe_keys".to_owned(), "eventuary_migrations".to_owned()]
+    );
 }
 
 #[tokio::test]
-async fn pg_writer_connect_creates_only_events_table() {
+async fn pg_writer_connect_creates_only_events_table_and_ledger() {
     let (_container, pool, _url) = start_postgres().await;
 
     PgWriter::connect(pool.clone(), PgWriterConfig::default())
         .await
         .unwrap();
 
-    assert_eq!(table_names(&pool).await, vec!["events".to_owned()]);
+    assert_eq!(
+        table_names(&pool).await,
+        vec!["events".to_owned(), "eventuary_migrations".to_owned()]
+    );
 }
 
 #[tokio::test]
-async fn pg_writer_and_checkpoint_connect_create_only_their_tables() {
+async fn pg_writer_and_checkpoint_connect_create_only_their_tables_and_ledger() {
     let (_container, pool, _url) = start_postgres().await;
 
     PgWriter::connect(pool.clone(), PgWriterConfig::default())
@@ -84,7 +90,11 @@ async fn pg_writer_and_checkpoint_connect_create_only_their_tables() {
 
     assert_eq!(
         table_names(&pool).await,
-        vec!["consumer_offsets".to_owned(), "events".to_owned()]
+        vec![
+            "consumer_offsets".to_owned(),
+            "events".to_owned(),
+            "eventuary_migrations".to_owned()
+        ]
     );
 }
 

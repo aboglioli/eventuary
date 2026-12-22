@@ -87,13 +87,25 @@ impl StreamPosition {
         Self::new(cursor.tx_id, cursor.sequence)
     }
 
+    /// A position in transaction `0` keeps the eight sequence bytes that releases without
+    /// `tx_id` stored, so a checkpoint they wrote still compares below every later one. Any
+    /// other transaction sorts above those through the leading marker byte.
     fn order(self) -> CursorOrder {
-        let mut bytes = Vec::with_capacity(16);
+        if self.tx_id < 0 {
+            return CursorOrder::min();
+        }
+        if self.tx_id == 0 {
+            return CursorOrder::from_i64(self.sequence);
+        }
+        let mut bytes = Vec::with_capacity(17);
+        bytes.push(LATER_TRANSACTION_MARKER);
         bytes.extend_from_slice(CursorOrder::from_i64(self.tx_id).as_bytes());
         bytes.extend_from_slice(CursorOrder::from_i64(self.sequence).as_bytes());
         CursorOrder::from_bytes(bytes)
     }
 }
+
+const LATER_TRANSACTION_MARKER: u8 = 0xFF;
 
 const SAFE_TX_HORIZON_SQL: &str = "pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
 
@@ -373,21 +385,25 @@ impl Reader for PgReader {
                     delivered += 1;
 
                     loop {
+                        let settled = notify.notified();
+                        tokio::pin!(settled);
+                        settled.as_mut().enable();
                         {
-                            let guard = state.lock().await;
+                            let mut guard = state.lock().await;
                             if guard.last_acked >= position {
                                 after = position;
                                 buffer.pop_front();
                                 break;
                             }
                             if guard.pending_nack {
+                                guard.pending_nack = false;
                                 break;
                             }
                             if tx.is_closed() {
                                 return;
                             }
                         }
-                        notify.notified().await;
+                        settled.await;
                     }
                 }
             }
@@ -468,11 +484,39 @@ async fn largest_safe_position(
     }))
 }
 
+/// A visible row always has a `tx_id` the server has already handed out, unless the rows
+/// were copied from another cluster. Those would stay above the horizon, unread, until this
+/// cluster's counter caught up with them.
+async fn reject_foreign_transaction_ids(pool: &PgPool, events_relation: &str) -> Result<()> {
+    let sql = format!(
+        "SELECT tx_id, next_tx_id FROM (\
+             SELECT max(tx_id) AS tx_id, \
+                    pg_snapshot_xmax(pg_current_snapshot())::text::bigint AS next_tx_id \
+             FROM {events_relation}\
+         ) AS newest WHERE tx_id >= next_tx_id",
+    );
+    let row = sqlx::query(AssertSqlSafe(sql))
+        .fetch_optional(pool)
+        .await
+        .map_err(store)?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    Err(Error::Config(format!(
+        "{events_relation} holds events of transaction {}, but this cluster has only reached {}: \
+         the rows come from another cluster; move this cluster's transaction counter past \
+         them before reading",
+        row.get::<i64, _>("tx_id"),
+        row.get::<i64, _>("next_tx_id"),
+    )))
+}
+
 async fn resolve_initial_position(
     pool: &PgPool,
     events_relation: &str,
     subscription: &PgSubscription,
 ) -> Result<(StreamPosition, Option<DateTime<Utc>>)> {
+    reject_foreign_transaction_ids(pool, events_relation).await?;
     let organization = subscription
         .filter
         .organization
@@ -812,6 +856,21 @@ mod tests {
             PgCursor::new(7, 9, test_partition()).order_key()
                 < PgCursor::new(7, 10, test_partition()).order_key()
         );
+    }
+
+    #[test]
+    fn pg_cursor_of_transaction_zero_keeps_the_sequence_only_order_key() {
+        assert_eq!(
+            PgCursor::new(0, 42, test_partition()).order_key(),
+            CursorOrder::from_i64(42)
+        );
+    }
+
+    #[test]
+    fn pg_cursor_of_a_later_transaction_orders_above_any_transaction_zero_cursor() {
+        let last_old_row = PgCursor::new(0, i64::MAX >> 1, test_partition());
+        let first_new_row = PgCursor::new(1, 1, test_partition());
+        assert!(last_old_row.order_key() < first_new_row.order_key());
     }
 
     #[test]

@@ -243,6 +243,37 @@ async fn postgres_reader_redelivers_after_nack() {
 }
 
 #[tokio::test]
+async fn postgres_reader_redelivers_a_nacked_event_once_per_nack() {
+    let (_c, pool) = start_postgres().await;
+    let writer = make_writer(pool.clone());
+    writer
+        .write(&ev("acme", "/x", "thing.happened", "k0"))
+        .await
+        .unwrap();
+
+    let reader = PgReader::new(pool, fast_config());
+    let mut stream = reader.read(sub_for("acme")).await.unwrap();
+
+    let first = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    first.nack().await.unwrap();
+
+    let _redelivery = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let unsettled = timeout(Duration::from_millis(300), stream.next()).await;
+    assert!(
+        unsettled.is_err(),
+        "the redelivery was sent again before it was settled"
+    );
+}
+
+#[tokio::test]
 async fn start_from_after_cursor_resumes() {
     let (_c, pool) = start_postgres().await;
     let writer = make_writer(pool.clone());

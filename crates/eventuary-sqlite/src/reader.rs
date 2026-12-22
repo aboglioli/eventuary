@@ -326,21 +326,25 @@ impl Reader for SqliteReader {
                     delivered += 1;
 
                     loop {
+                        let settled = notify.notified();
+                        tokio::pin!(settled);
+                        settled.as_mut().enable();
                         {
-                            let guard = state.lock().await;
+                            let mut guard = state.lock().await;
                             if guard.last_acked >= sequence {
                                 after_seq = sequence;
                                 buffer.pop_front();
                                 break;
                             }
                             if guard.pending_nack {
+                                guard.pending_nack = false;
                                 break;
                             }
                             if tx.is_closed() {
                                 return;
                             }
                         }
-                        notify.notified().await;
+                        settled.await;
                     }
                 }
             }

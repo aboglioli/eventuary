@@ -5,6 +5,7 @@ keywords = ["events", "event-sourcing", "streaming", "queue", "async"]
 categories = ["asynchronous", "database", "development-tools"]
 readme = "../../README.md"
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 repository.workspace = true
