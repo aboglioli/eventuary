@@ -282,6 +282,7 @@ pub mod rate_limit;
 pub mod recover;
 pub mod replay_then_live;
 pub mod seeding;
+pub mod stall;
 pub mod supervised;
 pub mod timeout;
 pub mod watermark;
@@ -322,6 +323,10 @@ pub use replay_then_live::{
     ReplayThenLiveStream, ReplayThenLiveSubscription,
 };
 pub use seeding::{SeedingCheckpointReader, StartResolver};
+pub use stall::{
+    Blockage, LogStallHooks, Stall, StallDetectorConfig, StallDetectorReader, StallDetectorStream,
+    StallHooks, StallProbe,
+};
 pub use supervised::{SupervisedAcker, SupervisedConfig, SupervisedReader};
 pub use timeout::{TimeoutAcker, TimeoutReader, TimeoutStream};
 pub use watermark::{WatermarkAcker, WatermarkReader, WatermarkStore};

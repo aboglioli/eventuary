@@ -12,9 +12,9 @@ use tokio::sync::mpsc;
 use eventuary_core::io::cursor::{CursorOrder, JsonCursorCodec};
 use eventuary_core::io::filter::{EventFilter, NamespacePattern};
 use eventuary_core::io::reader::{
-    CoordinatedAcker, CoordinatedCursor, CoordinatedReader, CoordinatedReaderConfig,
+    Blockage, CoordinatedAcker, CoordinatedCursor, CoordinatedReader, CoordinatedReaderConfig,
     CoordinatedStream, CoordinatedSubscription, PartitionAcker, PartitionedCoordAdapter,
-    PartitionedCursor, StartResolver,
+    PartitionedCursor, StallProbe, StartResolver,
 };
 use eventuary_core::io::stream::SpawnedStream;
 use eventuary_core::io::{Acker, Cursor, DeliveryLimit, Filter, Message, Reader};
@@ -109,6 +109,8 @@ impl StreamPosition {
 const LATER_TRANSACTION_MARKER: u8 = 0xFF;
 
 const SAFE_TX_HORIZON_SQL: &str = "pg_snapshot_xmin(pg_current_snapshot())::text::bigint";
+
+const MAX_COUNTED_HELD_BACK: i64 = 10_000;
 
 impl HasPartition for PgCursor {
     fn partition(&self) -> Partition {
@@ -432,6 +434,50 @@ impl StartResolver<PgSubscription, PgCursor> for PgStartResolver {
         let partition = Partition::new(0, NonZeroU32::new(1).expect("one is non-zero"))
             .map_err(|e| Error::Store(format!("invalid partition: {e}")))?;
         Ok(PgCursor::new(position.tx_id, position.sequence, partition))
+    }
+}
+
+/// Reports the events that are committed but that no [`PgReader`] can deliver yet,
+/// because a transaction older than the one that wrote them is still running.
+///
+/// The cause names that transaction. While a stall lasts, this finds its session:
+/// `SELECT pid, usename, xact_start, state, query FROM pg_stat_activity WHERE backend_xid = '<id>'`.
+/// The probe looks at the whole event log, not at one subscription, and counts at most
+/// 10,000 held events.
+#[derive(Clone)]
+pub struct PgStallProbe {
+    pool: PgPool,
+    events_relation: Arc<String>,
+}
+
+impl PgStallProbe {
+    pub fn new(pool: PgPool, config: &PgReaderConfig) -> Self {
+        Self {
+            pool,
+            events_relation: Arc::new(config.events_relation.render()),
+        }
+    }
+}
+
+impl StallProbe for PgStallProbe {
+    async fn blockage(&self) -> Result<Option<Blockage>> {
+        let (horizon, held_back): (i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT horizon, (SELECT count(*) FROM (\
+                 SELECT 1 FROM {} WHERE tx_id >= horizon LIMIT {MAX_COUNTED_HELD_BACK}\
+             ) held) \
+             FROM (SELECT {SAFE_TX_HORIZON_SQL} AS horizon) snapshot",
+            self.events_relation
+        )))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(store)?;
+        if held_back == 0 {
+            return Ok(None);
+        }
+        Ok(Some(Blockage::new(
+            format!("transaction {horizon} is still running"),
+            held_back.unsigned_abs(),
+        )))
     }
 }
 
