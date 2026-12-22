@@ -10,6 +10,7 @@
 //! file changed, a gap in the recorded sequence, and a migration this release does not
 //! know are all reported as [`Error::Config`] instead of being applied over.
 
+use chrono::{DateTime, Utc};
 use sqlx::{Acquire, AssertSqlSafe, PgConnection, PgPool};
 
 use eventuary_core::{Error, Result};
@@ -52,12 +53,19 @@ macro_rules! migrations {
 }
 pub(crate) use migrations;
 
-/// Whether one migration of a component is recorded as applied.
+/// One migration of a component and when the database recorded it as applied.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MigrationStatus {
     pub name: &'static str,
     pub checksum: String,
-    pub is_applied: bool,
+    /// `None` while the migration is pending.
+    pub applied_at: Option<DateTime<Utc>>,
+}
+
+impl MigrationStatus {
+    pub fn is_applied(&self) -> bool {
+        self.applied_at.is_some()
+    }
 }
 
 /// The migrations of one component and which of them a database has applied.
@@ -70,11 +78,22 @@ pub struct SchemaStatus {
 
 impl SchemaStatus {
     pub fn is_current(&self) -> bool {
-        self.migrations.iter().all(|m| m.is_applied)
+        self.version() == self.target_version()
     }
 
     pub fn pending(&self) -> impl Iterator<Item = &MigrationStatus> {
-        self.migrations.iter().filter(|m| !m.is_applied)
+        self.migrations.iter().filter(|m| !m.is_applied())
+    }
+
+    /// The schema version of the database: how many of the component's migrations it
+    /// has applied. `0` is a component that was never created.
+    pub fn version(&self) -> usize {
+        self.migrations.iter().filter(|m| m.is_applied()).count()
+    }
+
+    /// The schema version this release works with.
+    pub fn target_version(&self) -> usize {
+        self.migrations.len()
     }
 }
 
@@ -97,6 +116,7 @@ struct RenderedMigration {
 struct AppliedMigration {
     name: String,
     checksum: String,
+    applied_at: DateTime<Utc>,
 }
 
 impl PgSchema {
@@ -149,27 +169,47 @@ impl PgSchema {
         sql
     }
 
+    /// The schema version this release works with: the number of migrations the
+    /// component has. A database is at this version once all of them are applied.
+    pub fn version(&self) -> usize {
+        self.migrations.len()
+    }
+
     /// Which migrations the database has recorded as applied.
     pub async fn status(&self, pool: &PgPool) -> Result<SchemaStatus> {
         let mut conn = pool.acquire().await.map_err(store)?;
         let applied = self.applied(&mut conn).await?;
-        let pending = self.pending(&applied)?;
-        Ok(SchemaStatus {
-            relations: self.component.clone(),
-            migrations: self
-                .migrations
-                .iter()
-                .map(|migration| MigrationStatus {
-                    name: migration.name,
-                    checksum: migration.checksum.clone(),
-                    is_applied: !pending.iter().any(|p| p.name == migration.name),
-                })
-                .collect(),
-        })
+        self.pending(&applied)?;
+        Ok(self.status_of(&applied))
+    }
+
+    /// Checks that the database is at this release's schema version, without changing
+    /// it. A database that is behind, ahead, or holds a changed migration is
+    /// [`Error::Config`].
+    pub async fn verify(&self, pool: &PgPool) -> Result<()> {
+        let status = self.status(pool).await?;
+        if status.is_current() {
+            return Ok(());
+        }
+        Err(Error::Config(format!(
+            "{} is at schema version {} and this release needs {}: {} pending",
+            self.component,
+            status.version(),
+            status.target_version(),
+            status
+                .pending()
+                .map(|migration| migration.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )))
     }
 
     /// The script that brings the database up to date and records it in the ledger, to
     /// review or to run with another tool. Empty when nothing is pending.
+    ///
+    /// Like [`apply`](Self::apply), it runs each migration in its own transaction with
+    /// its ledger row, so a script that fails leaves the migrations before the failing
+    /// one applied and recorded, and nothing of the failing one.
     pub async fn pending_sql(&self, pool: &PgPool) -> Result<String> {
         let mut conn = pool.acquire().await.map_err(store)?;
         let applied = self.applied(&mut conn).await?;
@@ -178,9 +218,16 @@ impl PgSchema {
             return Ok(String::new());
         }
         let ledger = self.ledger.render();
-        let mut sql = self.schema_creation_sql();
+        let lock = format!("SELECT pg_advisory_xact_lock({SCHEMA_LOCK_KEY});");
+        let mut sql = String::new();
+        push_statements(&mut sql, "BEGIN;");
+        push_statements(&mut sql, &lock);
+        sql.push_str(&self.schema_creation_sql());
         push_statements(&mut sql, &format!("{};", self.ledger_creation_sql()));
+        push_statements(&mut sql, "COMMIT;");
         for migration in pending {
+            push_statements(&mut sql, "BEGIN;");
+            push_statements(&mut sql, &lock);
             push_statements(&mut sql, &migration.sql);
             push_statements(
                 &mut sql,
@@ -192,6 +239,7 @@ impl PgSchema {
                     self.component, migration.name, migration.checksum
                 ),
             );
+            push_statements(&mut sql, "COMMIT;");
         }
         Ok(sql)
     }
@@ -216,18 +264,46 @@ impl PgSchema {
         if !all_exist(conn, &expected).await? {
             return Ok(Vec::new());
         }
-        let rows: Vec<(String, String)> = sqlx::query_as(AssertSqlSafe(format!(
-            "SELECT name, checksum FROM {} WHERE relations = $1 ORDER BY name",
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT name, checksum, (extract(epoch FROM applied_at) * 1000000)::bigint \
+             FROM {} WHERE relations = $1 ORDER BY name",
             self.ledger.render()
         )))
         .bind(&self.component)
         .fetch_all(conn)
         .await
         .map_err(store)?;
-        Ok(rows
-            .into_iter()
-            .map(|(name, checksum)| AppliedMigration { name, checksum })
-            .collect())
+        rows.into_iter()
+            .map(|(name, checksum, micros)| {
+                let applied_at = DateTime::from_timestamp_micros(micros).ok_or_else(|| {
+                    Error::Store(format!(
+                        "migration {name} of {} has an applied_at out of range",
+                        self.component
+                    ))
+                })?;
+                Ok(AppliedMigration {
+                    name,
+                    checksum,
+                    applied_at,
+                })
+            })
+            .collect()
+    }
+
+    fn status_of(&self, applied: &[AppliedMigration]) -> SchemaStatus {
+        SchemaStatus {
+            relations: self.component.clone(),
+            migrations: self
+                .migrations
+                .iter()
+                .enumerate()
+                .map(|(position, migration)| MigrationStatus {
+                    name: migration.name,
+                    checksum: migration.checksum.clone(),
+                    applied_at: applied.get(position).map(|recorded| recorded.applied_at),
+                })
+                .collect(),
+        }
     }
 
     /// The migrations still to apply, once the ledger is known to be a prefix of this
@@ -412,6 +488,15 @@ impl PgMigrator {
         Ok(statuses)
     }
 
+    /// Checks that every component is at this release's schema version, without
+    /// changing the database. See [`PgSchema::verify`].
+    pub async fn verify(&self) -> Result<()> {
+        for schema in &self.schemas {
+            schema.verify(&self.pool).await?;
+        }
+        Ok(())
+    }
+
     /// The pending migrations of every component as one script. See
     /// [`PgSchema::pending_sql`].
     pub async fn pending_sql(&self) -> Result<String> {
@@ -510,6 +595,7 @@ mod tests {
                     .iter()
                     .find(|m| m.name == *name)
                     .map_or_else(|| "unknown".to_owned(), |m| m.checksum.clone()),
+                applied_at: DateTime::UNIX_EPOCH,
             })
             .collect()
     }
@@ -581,6 +667,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_version_is_the_number_of_applied_migrations() {
+        let schema = orders();
+        assert_eq!(schema.version(), 2);
+
+        let behind = schema.status_of(&recorded(&schema, &["0001_init"]));
+        assert_eq!((behind.version(), behind.target_version()), (1, 2));
+        assert!(!behind.is_current());
+        assert_eq!(behind.migrations[0].applied_at, Some(DateTime::UNIX_EPOCH));
+        assert_eq!(behind.migrations[1].applied_at, None);
+
+        let current = schema.status_of(&recorded(&schema, &["0001_init", "0002_total"]));
+        assert_eq!(current.version(), 2);
+        assert!(current.is_current());
+        assert_eq!(schema.status_of(&[]).version(), 0);
     }
 
     #[test]

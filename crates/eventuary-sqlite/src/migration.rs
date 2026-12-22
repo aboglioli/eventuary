@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use eventuary_core::{Error, Result};
@@ -49,12 +50,19 @@ macro_rules! migrations {
 }
 pub(crate) use migrations;
 
-/// Whether one migration of a component is recorded as applied.
+/// One migration of a component and when the database recorded it as applied.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MigrationStatus {
     pub name: &'static str,
     pub checksum: String,
-    pub is_applied: bool,
+    /// `None` while the migration is pending.
+    pub applied_at: Option<DateTime<Utc>>,
+}
+
+impl MigrationStatus {
+    pub fn is_applied(&self) -> bool {
+        self.applied_at.is_some()
+    }
 }
 
 /// The migrations of one component and which of them a database has applied.
@@ -67,11 +75,22 @@ pub struct SchemaStatus {
 
 impl SchemaStatus {
     pub fn is_current(&self) -> bool {
-        self.migrations.iter().all(|m| m.is_applied)
+        self.version() == self.target_version()
     }
 
     pub fn pending(&self) -> impl Iterator<Item = &MigrationStatus> {
-        self.migrations.iter().filter(|m| !m.is_applied)
+        self.migrations.iter().filter(|m| !m.is_applied())
+    }
+
+    /// The schema version of the database: how many of the component's migrations it
+    /// has applied. `0` is a component that was never created.
+    pub fn version(&self) -> usize {
+        self.migrations.iter().filter(|m| m.is_applied()).count()
+    }
+
+    /// The schema version this release works with.
+    pub fn target_version(&self) -> usize {
+        self.migrations.len()
     }
 }
 
@@ -93,6 +112,7 @@ struct RenderedMigration {
 struct AppliedMigration {
     name: String,
     checksum: String,
+    applied_at: DateTime<Utc>,
 }
 
 impl SqliteSchema {
@@ -134,26 +154,46 @@ impl SqliteSchema {
         sql
     }
 
+    /// The schema version this release works with: the number of migrations the
+    /// component has. A database is at this version once all of them are applied.
+    pub fn version(&self) -> usize {
+        self.migrations.len()
+    }
+
     /// Which migrations the database has recorded as applied.
     pub fn status(&self, conn: &Connection) -> Result<SchemaStatus> {
         let applied = self.applied(conn)?;
-        let pending = self.pending(&applied)?;
-        Ok(SchemaStatus {
-            relations: self.component.clone(),
-            migrations: self
-                .migrations
-                .iter()
-                .map(|migration| MigrationStatus {
-                    name: migration.name,
-                    checksum: migration.checksum.clone(),
-                    is_applied: !pending.iter().any(|p| p.name == migration.name),
-                })
-                .collect(),
-        })
+        self.pending(&applied)?;
+        Ok(self.status_of(&applied))
+    }
+
+    /// Checks that the database is at this release's schema version, without changing
+    /// it. A database that is behind, ahead, or holds a changed migration is
+    /// [`Error::Config`].
+    pub fn verify(&self, conn: &Connection) -> Result<()> {
+        let status = self.status(conn)?;
+        if status.is_current() {
+            return Ok(());
+        }
+        Err(Error::Config(format!(
+            "{} is at schema version {} and this release needs {}: {} pending",
+            self.component,
+            status.version(),
+            status.target_version(),
+            status
+                .pending()
+                .map(|migration| migration.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )))
     }
 
     /// The script that brings the database up to date and records it in the ledger, to
     /// review or to run with another tool. Empty when nothing is pending.
+    ///
+    /// Like [`apply`](Self::apply), it is one transaction. A tool that keeps running
+    /// after a failed statement would still reach the `COMMIT`, so run it with one that
+    /// stops at the first error (`sqlite3 -bail`).
     pub fn pending_sql(&self, conn: &Connection) -> Result<String> {
         let applied = self.applied(conn)?;
         let pending = self.pending(&applied)?;
@@ -161,6 +201,7 @@ impl SqliteSchema {
             return Ok(String::new());
         }
         let mut sql = String::new();
+        push_statements(&mut sql, "BEGIN IMMEDIATE;");
         push_statements(&mut sql, &format!("{LEDGER_CREATION_SQL};"));
         for migration in pending {
             push_statements(&mut sql, &migration.sql);
@@ -173,6 +214,7 @@ impl SqliteSchema {
                 ),
             );
         }
+        push_statements(&mut sql, "COMMIT;");
         Ok(sql)
     }
 
@@ -226,18 +268,54 @@ impl SqliteSchema {
         }
         let mut statement = conn
             .prepare(&format!(
-                "SELECT name, checksum FROM {LEDGER_TABLE} WHERE relations = ?1 ORDER BY name"
+                "SELECT name, checksum, applied_at FROM {LEDGER_TABLE} \
+                 WHERE relations = ?1 ORDER BY name"
             ))
             .map_err(store)?;
         let rows = statement
             .query_map([&self.component], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(store)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(store)?;
+        rows.into_iter()
+            .map(|(name, checksum, applied_at)| {
+                let applied_at = DateTime::parse_from_rfc3339(&applied_at)
+                    .map_err(|e| {
+                        Error::Store(format!(
+                            "migration {name} of {} has applied_at {applied_at}: {e}",
+                            self.component
+                        ))
+                    })?
+                    .with_timezone(&Utc);
                 Ok(AppliedMigration {
-                    name: row.get(0)?,
-                    checksum: row.get(1)?,
+                    name,
+                    checksum,
+                    applied_at,
                 })
             })
-            .map_err(store)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(store)
+            .collect()
+    }
+
+    fn status_of(&self, applied: &[AppliedMigration]) -> SchemaStatus {
+        SchemaStatus {
+            relations: self.component.clone(),
+            migrations: self
+                .migrations
+                .iter()
+                .enumerate()
+                .map(|(position, migration)| MigrationStatus {
+                    name: migration.name,
+                    checksum: migration.checksum.clone(),
+                    applied_at: applied.get(position).map(|recorded| recorded.applied_at),
+                })
+                .collect(),
+        }
     }
 
     /// The migrations still to apply, once the ledger is known to be a prefix of this
@@ -317,6 +395,13 @@ impl SqliteMigrator {
     pub fn status(&self) -> Result<Vec<SchemaStatus>> {
         let conn = self.conn.lock().map_err(poisoned)?;
         self.schemas.iter().map(|s| s.status(&conn)).collect()
+    }
+
+    /// Checks that every component is at this release's schema version, without
+    /// changing the database. See [`SqliteSchema::verify`].
+    pub fn verify(&self) -> Result<()> {
+        let conn = self.conn.lock().map_err(poisoned)?;
+        self.schemas.iter().try_for_each(|s| s.verify(&conn))
     }
 
     /// The pending migrations of every component as one script. See
@@ -400,6 +485,7 @@ mod tests {
                     .iter()
                     .find(|m| m.name == *name)
                     .map_or_else(|| "unknown".to_owned(), |m| m.checksum.clone()),
+                applied_at: DateTime::UNIX_EPOCH,
             })
             .collect()
     }
@@ -455,6 +541,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_version_is_the_number_of_applied_migrations() {
+        let schema = orders();
+        assert_eq!(schema.version(), 2);
+
+        let behind = schema.status_of(&recorded(&schema, &["0001_init"]));
+        assert_eq!((behind.version(), behind.target_version()), (1, 2));
+        assert!(!behind.is_current());
+        assert_eq!(behind.migrations[0].applied_at, Some(DateTime::UNIX_EPOCH));
+        assert_eq!(behind.migrations[1].applied_at, None);
+
+        let current = schema.status_of(&recorded(&schema, &["0001_init", "0002_total"]));
+        assert_eq!(current.version(), 2);
+        assert!(current.is_current());
+        assert_eq!(schema.status_of(&[]).version(), 0);
     }
 
     #[test]
