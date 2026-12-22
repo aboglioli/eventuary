@@ -8,24 +8,10 @@ use eventuary_core::io::{Cursor, CursorId};
 use eventuary_core::{Error, Result};
 
 use crate::error::store;
+use crate::migration::{Migration, PgSchema, migrations};
 use crate::relation::PgRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const CHECKPOINT_STORE_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {offsets} (
-    consumer_group_id TEXT  NOT NULL,
-    stream_id         TEXT  NOT NULL,
-    cursor_id         TEXT  NOT NULL,
-    cursor            JSONB NOT NULL,
-    cursor_order      BYTEA NOT NULL,
-    PRIMARY KEY (consumer_group_id, stream_id, cursor_id)
-);
-"#;
-
-const CHECKPOINT_STORE_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: CHECKPOINT_STORE_0001_INIT_SQL,
-}];
+pub(crate) const CHECKPOINT_STORE_MIGRATIONS: &[Migration] = migrations!("checkpoint": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct PgCheckpointStoreConfig {
@@ -71,26 +57,20 @@ impl<C> PgCheckpointStore<C> {
         Ok(Self::new(pool, config))
     }
 
-    pub async fn prepare_schema(pool: &PgPool, config: &PgCheckpointStoreConfig) -> Result<()> {
-        crate::schema::apply_schema(
-            pool,
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &PgCheckpointStoreConfig) -> PgSchema {
+        PgSchema::new(
             CHECKPOINT_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{offsets}",
-                relation: &config.offsets_relation,
-            }],
+            &[("{offsets}", &config.offsets_relation)],
         )
-        .await
+    }
+
+    pub async fn prepare_schema(pool: &PgPool, config: &PgCheckpointStoreConfig) -> Result<()> {
+        Self::schema(config).apply(pool).await
     }
 
     pub fn schema_sql(config: &PgCheckpointStoreConfig) -> String {
-        crate::schema::render_schema_sql(
-            CHECKPOINT_STORE_MIGRATIONS,
-            &[RelationReplacement {
-                token: "{offsets}",
-                relation: &config.offsets_relation,
-            }],
-        )
+        Self::schema(config).sql()
     }
 }
 

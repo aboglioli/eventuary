@@ -10,55 +10,12 @@ use eventuary_core::io::reader::{
 use eventuary_core::{Error, Partition, Result};
 
 use crate::error::store;
+use crate::migration::{Migration, PgSchema, migrations};
 use crate::reader::PgCursor;
 use crate::relation::PgRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const PARTITION_COORDINATOR_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {consumers} (
-    consumer_group_id TEXT NOT NULL,
-    stream_id         TEXT NOT NULL,
-    owner_id          TEXT NOT NULL,
-    lease_until       TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (consumer_group_id, stream_id, owner_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_event_stream_consumers_group_stream_lease
-ON {consumers} (consumer_group_id, stream_id, lease_until);
-
-CREATE TABLE IF NOT EXISTS {partitions} (
-    consumer_group_id   TEXT        NOT NULL,
-    stream_id           TEXT        NOT NULL,
-    partition_id        BIGINT      NOT NULL,
-    partition_count     BIGINT      NULL,
-    owner_id            TEXT        NULL,
-    checkpoint_sequence BIGINT      NOT NULL DEFAULT 0,
-    generation          BIGINT      NOT NULL DEFAULT 0,
-    lease_until         TIMESTAMPTZ NULL,
-    PRIMARY KEY (consumer_group_id, stream_id, partition_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_event_stream_partitions_group_stream_owner
-ON {partitions} (consumer_group_id, stream_id, owner_id);
-
-CREATE INDEX IF NOT EXISTS idx_event_stream_partitions_group_stream_count
-ON {partitions} (consumer_group_id, stream_id, partition_count, partition_id);
-"#;
-
-const PARTITION_COORDINATOR_0002_CHECKPOINT_TX_ID_SQL: &str = r#"
-ALTER TABLE {partitions} ADD COLUMN IF NOT EXISTS checkpoint_tx_id BIGINT NOT NULL DEFAULT 0;
-"#;
-
-const PARTITION_COORDINATOR_MIGRATIONS: &[Migration] = &[
-    Migration {
-        name: "0001_init",
-        sql: PARTITION_COORDINATOR_0001_INIT_SQL,
-    },
-    Migration {
-        name: "0002_checkpoint_tx_id",
-        sql: PARTITION_COORDINATOR_0002_CHECKPOINT_TX_ID_SQL,
-    },
-];
+pub(crate) const PARTITION_COORDINATOR_MIGRATIONS: &[Migration] =
+    migrations!("coordinator": "0001_init", "0002_checkpoint_tx_id");
 
 #[derive(Debug, Clone)]
 pub struct PgPartitionCoordinatorConfig {
@@ -107,41 +64,26 @@ impl PgPartitionCoordinator {
         Ok(Self::new(pool, config))
     }
 
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &PgPartitionCoordinatorConfig) -> PgSchema {
+        PgSchema::new(
+            PARTITION_COORDINATOR_MIGRATIONS,
+            &[
+                ("{consumers}", &config.consumers_relation),
+                ("{partitions}", &config.partitions_relation),
+            ],
+        )
+    }
+
     pub async fn prepare_schema(
         pool: &PgPool,
         config: &PgPartitionCoordinatorConfig,
     ) -> Result<()> {
-        crate::schema::apply_schema(
-            pool,
-            PARTITION_COORDINATOR_MIGRATIONS,
-            &[
-                RelationReplacement {
-                    token: "{consumers}",
-                    relation: &config.consumers_relation,
-                },
-                RelationReplacement {
-                    token: "{partitions}",
-                    relation: &config.partitions_relation,
-                },
-            ],
-        )
-        .await
+        Self::schema(config).apply(pool).await
     }
 
     pub fn schema_sql(config: &PgPartitionCoordinatorConfig) -> String {
-        crate::schema::render_schema_sql(
-            PARTITION_COORDINATOR_MIGRATIONS,
-            &[
-                RelationReplacement {
-                    token: "{consumers}",
-                    relation: &config.consumers_relation,
-                },
-                RelationReplacement {
-                    token: "{partitions}",
-                    relation: &config.partitions_relation,
-                },
-            ],
-        )
+        Self::schema(config).sql()
     }
 }
 

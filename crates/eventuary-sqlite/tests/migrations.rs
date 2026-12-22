@@ -3,8 +3,10 @@ use std::thread;
 
 use rusqlite::Connection;
 
+use eventuary_core::Error;
 use eventuary_sqlite::database::{SqliteConn, SqliteDatabase};
 use eventuary_sqlite::dedupe::{SqliteDedupeStore, SqliteDedupeStoreConfig};
+use eventuary_sqlite::migration::SqliteMigrator;
 use eventuary_sqlite::writer::{SqliteWriter, SqliteWriterConfig};
 
 fn ledger(conn: &Connection) -> Vec<(String, String, String)> {
@@ -105,4 +107,102 @@ fn concurrent_connects_apply_each_migration_once() {
     });
 
     assert_eq!(ledger(&connections[0].lock().unwrap()).len(), 1);
+}
+
+fn migrator(conn: &SqliteConn) -> SqliteMigrator {
+    SqliteMigrator::new(Arc::clone(conn))
+        .component(SqliteWriter::schema(&SqliteWriterConfig::default()))
+        .component(SqliteDedupeStore::schema(
+            &SqliteDedupeStoreConfig::default(),
+        ))
+}
+
+fn pending(migrator: &SqliteMigrator) -> Vec<String> {
+    migrator
+        .status()
+        .unwrap()
+        .iter()
+        .flat_map(|schema| {
+            schema
+                .pending()
+                .map(|migration| format!("{}/{}", schema.relations, migration.name))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn migrator_reports_what_is_pending_and_applies_it() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    let migrator = migrator(&conn);
+    assert_eq!(
+        pending(&migrator),
+        ["events/0001_init", "dedupe_keys/0001_init"]
+    );
+
+    migrator.run().unwrap();
+
+    assert!(pending(&migrator).is_empty());
+    assert!(migrator.pending_sql().unwrap().is_empty());
+    assert_eq!(ledger(&conn.lock().unwrap()).len(), 2);
+}
+
+#[test]
+fn pending_sql_applied_by_hand_leaves_nothing_for_connect_to_do() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    let migrator = migrator(&conn);
+
+    let script = migrator.pending_sql().unwrap();
+    conn.lock().unwrap().execute_batch(&script).unwrap();
+
+    assert!(pending(&migrator).is_empty());
+    let before = {
+        let guard = conn.lock().unwrap();
+        (ledger(&guard), schema_version(&guard))
+    };
+    connect_writer(&conn);
+    let guard = conn.lock().unwrap();
+    assert_eq!((ledger(&guard), schema_version(&guard)), before);
+}
+
+#[test]
+fn connect_rejects_an_applied_migration_whose_file_changed() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    connect_writer(&conn);
+    conn.lock()
+        .unwrap()
+        .execute("UPDATE eventuary_migrations SET checksum = 'edited'", [])
+        .unwrap();
+
+    let error = SqliteWriter::connect(Arc::clone(&conn), SqliteWriterConfig::default())
+        .err()
+        .expect("a changed migration is rejected");
+
+    assert!(
+        matches!(&error, Error::Config(message) if message.contains("0001_init")),
+        "{error}"
+    );
+}
+
+#[test]
+fn connect_rejects_a_database_migrated_by_a_newer_release() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    connect_writer(&conn);
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO eventuary_migrations (relations, name, checksum) \
+             VALUES ('events', '0099_from_the_future', 'unknown')",
+            [],
+        )
+        .unwrap();
+
+    let error = SqliteWriter::connect(Arc::clone(&conn), SqliteWriterConfig::default())
+        .err()
+        .expect("an unknown migration is rejected");
+
+    assert!(
+        matches!(&error, Error::Config(message) if message.contains("0099_from_the_future")),
+        "{error}"
+    );
 }

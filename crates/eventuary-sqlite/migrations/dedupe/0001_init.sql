@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS {dedupe_keys} (
+    event_id     TEXT NOT NULL PRIMARY KEY,
+    processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

@@ -10,8 +10,23 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 release first. It stores cursors without `tx_id`, and a new reader that resumes
 from one replays everything written since the upgrade.
 
+**Rolling deploys, from this release on:** an instance fails in `connect` with
+`Error::Config` when a later release has already migrated the database, because
+the ledger lists a migration it does not know. Once a rollout has started, an
+instance of the previous release cannot restart, and there are no down
+migrations, so the rollout has to finish. 0.3.0 has no ledger and does not make
+this check.
+
 ### Added
 
+- `PgMigrator` and `SqliteMigrator` (`eventuary::postgres::migration`,
+  `eventuary::sqlite::migration`) report which migrations are pending for the
+  components you list, print them as a script together with their ledger rows,
+  or apply them. Every SQL component has a `schema(config)` function that
+  returns its migrations for the configured relation names.
+- The ledger keeps a checksum of each applied migration. `connect` returns
+  `Error::Config` when an applied migration's file has changed, when the ledger
+  skips a migration, or when it lists one the running release does not know.
 - PostgreSQL and SQLite record applied migrations in a table named
   `eventuary_migrations`, in the schema of the component's tables. Each migration
   runs once, in a transaction with its ledger row, and concurrent `connect` calls

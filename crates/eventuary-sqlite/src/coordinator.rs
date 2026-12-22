@@ -10,45 +10,12 @@ use eventuary_core::{Error, Partition, Result};
 
 use crate::database::SqliteConn;
 use crate::error::{join, poisoned, store};
+use crate::migration::{Migration, SqliteSchema, migrations};
 use crate::reader::SqliteCursor;
 use crate::relation::SqliteRelationName;
-use crate::schema::{Migration, RelationReplacement};
 
-const PARTITION_COORDINATOR_0001_INIT_SQL: &str = r#"
-CREATE TABLE IF NOT EXISTS {consumers} (
-    consumer_group_id TEXT NOT NULL,
-    stream_id         TEXT NOT NULL,
-    owner_id          TEXT NOT NULL,
-    lease_until       TEXT NOT NULL,
-    PRIMARY KEY (consumer_group_id, stream_id, owner_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_event_stream_consumers_group_stream_lease
-ON {consumers} (consumer_group_id, stream_id, lease_until);
-
-CREATE TABLE IF NOT EXISTS {partitions} (
-    consumer_group_id   TEXT    NOT NULL,
-    stream_id           TEXT    NOT NULL,
-    partition_id        INTEGER NOT NULL,
-    partition_count     INTEGER NULL,
-    owner_id            TEXT    NULL,
-    checkpoint_sequence INTEGER NOT NULL DEFAULT 0,
-    generation          INTEGER NOT NULL DEFAULT 0,
-    lease_until         TEXT    NULL,
-    PRIMARY KEY (consumer_group_id, stream_id, partition_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_event_stream_partitions_group_stream_owner
-ON {partitions} (consumer_group_id, stream_id, owner_id);
-
-CREATE INDEX IF NOT EXISTS idx_event_stream_partitions_group_stream_count
-ON {partitions} (consumer_group_id, stream_id, partition_count, partition_id);
-"#;
-
-const PARTITION_COORDINATOR_MIGRATIONS: &[Migration] = &[Migration {
-    name: "0001_init",
-    sql: PARTITION_COORDINATOR_0001_INIT_SQL,
-}];
+pub(crate) const PARTITION_COORDINATOR_MIGRATIONS: &[Migration] =
+    migrations!("coordinator": "0001_init");
 
 #[derive(Debug, Clone)]
 pub struct SqlitePartitionCoordinatorConfig {
@@ -97,41 +64,27 @@ impl SqlitePartitionCoordinator {
         Ok(Self::new(conn, config))
     }
 
+    /// The tables this component owns and the migrations that build them.
+    pub fn schema(config: &SqlitePartitionCoordinatorConfig) -> SqliteSchema {
+        SqliteSchema::new(
+            PARTITION_COORDINATOR_MIGRATIONS,
+            &[
+                ("{consumers}", &config.consumers_relation),
+                ("{partitions}", &config.partitions_relation),
+            ],
+        )
+    }
+
     pub fn prepare_schema(
         conn: &SqliteConn,
         config: &SqlitePartitionCoordinatorConfig,
     ) -> Result<()> {
         let guard = conn.lock().map_err(poisoned)?;
-        crate::schema::apply_schema(
-            &guard,
-            PARTITION_COORDINATOR_MIGRATIONS,
-            &[
-                RelationReplacement {
-                    token: "{consumers}",
-                    relation: &config.consumers_relation,
-                },
-                RelationReplacement {
-                    token: "{partitions}",
-                    relation: &config.partitions_relation,
-                },
-            ],
-        )
+        Self::schema(config).apply(&guard)
     }
 
     pub fn schema_sql(config: &SqlitePartitionCoordinatorConfig) -> String {
-        crate::schema::render_schema_sql(
-            PARTITION_COORDINATOR_MIGRATIONS,
-            &[
-                RelationReplacement {
-                    token: "{consumers}",
-                    relation: &config.consumers_relation,
-                },
-                RelationReplacement {
-                    token: "{partitions}",
-                    relation: &config.partitions_relation,
-                },
-            ],
-        )
+        Self::schema(config).sql()
     }
 }
 

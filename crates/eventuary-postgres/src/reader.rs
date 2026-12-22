@@ -26,7 +26,8 @@ use eventuary_core::{
 
 use crate::coordinator::PgPartitionCoordinator;
 use crate::error::store;
-use crate::event_log::{PgEventLogSchema, PgEventLogSchemaConfig, decode_version};
+use crate::event_log::{self, decode_version};
+use crate::migration::PgSchema;
 use crate::relation::PgRelationName;
 
 #[derive(
@@ -244,20 +245,17 @@ impl PgReader {
         Ok(Self::new(pool, config))
     }
 
+    /// The event log table and the migrations that build it.
+    pub fn schema(config: &PgReaderConfig) -> PgSchema {
+        event_log::schema(&config.events_relation)
+    }
+
     pub async fn prepare_schema(pool: &PgPool, config: &PgReaderConfig) -> Result<()> {
-        PgEventLogSchema::prepare(
-            pool,
-            &PgEventLogSchemaConfig {
-                events_relation: config.events_relation.clone(),
-            },
-        )
-        .await
+        Self::schema(config).apply(pool).await
     }
 
     pub fn schema_sql(config: &PgReaderConfig) -> String {
-        PgEventLogSchema::schema_sql(&PgEventLogSchemaConfig {
-            events_relation: config.events_relation.clone(),
-        })
+        Self::schema(config).sql()
     }
 }
 

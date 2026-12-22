@@ -1,0 +1,1 @@
+ALTER TABLE {partitions} ADD COLUMN IF NOT EXISTS checkpoint_tx_id BIGINT NOT NULL DEFAULT 0;

@@ -11,10 +11,11 @@ use tokio::time::timeout;
 
 use eventuary_core::io::reader::{CheckpointKey, CheckpointScope, CheckpointStore};
 use eventuary_core::io::{ConsumerGroupId, CursorId, Reader, StreamId, Writer};
-use eventuary_core::{Event, Partition, Payload, StartFrom, StopAt};
+use eventuary_core::{Error, Event, Partition, Payload, StartFrom, StopAt};
 use eventuary_postgres::checkpoint::{PgCheckpointStore, PgCheckpointStoreConfig};
 use eventuary_postgres::database::PgDatabase;
 use eventuary_postgres::dedupe::{PgDedupeStore, PgDedupeStoreConfig};
+use eventuary_postgres::migration::PgMigrator;
 use eventuary_postgres::reader::{PgCursor, PgReader, PgReaderConfig, PgSubscription};
 use eventuary_postgres::relation::PgRelationName;
 use eventuary_postgres::writer::{PgWriter, PgWriterConfig};
@@ -285,4 +286,118 @@ async fn a_checkpoint_stored_by_0_3_0_advances_to_a_cursor_of_a_lower_transactio
 
     store.commit(&key, within_the_old_rows).await.unwrap();
     assert_eq!(store.load(&key).await.unwrap(), Some(first_new_row));
+}
+
+fn migrator(pool: &PgPool) -> PgMigrator {
+    PgMigrator::new(pool.clone())
+        .component(PgWriter::schema(&PgWriterConfig::default()))
+        .component(PgDedupeStore::schema(&PgDedupeStoreConfig::default()))
+}
+
+async fn pending(migrator: &PgMigrator) -> Vec<String> {
+    migrator
+        .status()
+        .await
+        .unwrap()
+        .iter()
+        .flat_map(|schema| {
+            schema
+                .pending()
+                .map(|migration| format!("{}/{}", schema.relations, migration.name))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn migrator_reports_what_is_pending_and_applies_it() {
+    let (_container, pool) = start_postgres().await;
+    let migrator = migrator(&pool);
+    assert_eq!(
+        pending(&migrator).await,
+        [
+            "events/0001_init",
+            "events/0002_transaction_order",
+            "events/0003_transaction_order_indexes",
+            "events/0004_drop_sequence_indexes",
+            "dedupe_keys/0001_init",
+        ]
+    );
+
+    migrator.run().await.unwrap();
+
+    assert!(pending(&migrator).await.is_empty());
+    assert!(migrator.pending_sql().await.unwrap().is_empty());
+    assert_eq!(ledger(&pool).await.len(), 5);
+}
+
+#[tokio::test]
+async fn pending_sql_applied_by_hand_leaves_nothing_for_connect_to_do() {
+    let (_container, pool) = start_postgres().await;
+    sqlx::raw_sql(EVENT_LOG_OF_0_3_0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let migrator = migrator(&pool);
+
+    let script = migrator.pending_sql().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(script))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(pending(&migrator).await.is_empty());
+    let recorded = ledger(&pool).await;
+    connect_writer(&pool).await;
+    assert_eq!(ledger(&pool).await, recorded);
+    assert!(
+        index_names(&pool)
+            .await
+            .contains(&"idx_events_tx_sequence".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn connect_rejects_an_applied_migration_whose_file_changed() {
+    let (_container, pool) = start_postgres().await;
+    connect_writer(&pool).await;
+    sqlx::query(
+        "UPDATE eventuary_migrations SET checksum = 'edited' WHERE name = '0002_transaction_order'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = PgWriter::connect(pool.clone(), PgWriterConfig::default())
+        .await
+        .err()
+        .expect("a changed migration is rejected");
+
+    assert!(
+        matches!(&error, Error::Config(message) if message.contains("0002_transaction_order")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn connect_rejects_a_database_migrated_by_a_newer_release() {
+    let (_container, pool) = start_postgres().await;
+    connect_writer(&pool).await;
+    sqlx::query(
+        "INSERT INTO eventuary_migrations (relations, name, checksum) \
+         VALUES ('events', '0099_from_the_future', 'unknown')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = PgWriter::connect(pool.clone(), PgWriterConfig::default())
+        .await
+        .err()
+        .expect("an unknown migration is rejected");
+
+    assert!(
+        matches!(&error, Error::Config(message) if message.contains("0099_from_the_future")),
+        "{error}"
+    );
 }
