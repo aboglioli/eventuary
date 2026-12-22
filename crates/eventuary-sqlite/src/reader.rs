@@ -17,7 +17,7 @@ use eventuary_core::io::reader::{
     PartitionedCursor,
 };
 use eventuary_core::io::stream::SpawnedStream;
-use eventuary_core::io::{Acker, Cursor, Filter, Message, Reader};
+use eventuary_core::io::{Acker, Cursor, DeliveryLimit, Filter, Message, Reader};
 use eventuary_core::partition::{HasPartition, Partition, PartitionGroup, PartitionSelection};
 use eventuary_core::{
     Error, PartitionableSubscription, Result, SerializedEvent, SerializedPayload, StartFrom,
@@ -220,7 +220,7 @@ impl Reader for SqliteReader {
             .unwrap_or(self.config.default_batch_size)
             .clamp(1, 1000);
         let filter = subscription.filter.clone();
-        let limit = subscription.limit;
+        let mut limit = DeliveryLimit::new(subscription.limit);
         let partitions = subscription.partitions.clone();
         let (tx, rx) = mpsc::channel(64);
 
@@ -248,7 +248,9 @@ impl Reader for SqliteReader {
         let notify = Arc::new(Notify::new());
 
         let handle = tokio::spawn(async move {
-            let mut delivered = 0usize;
+            if limit.is_reached() {
+                return;
+            }
             let mut buffer: VecDeque<(SerializedEvent, i64, Partition)> = VecDeque::new();
             loop {
                 if buffer.is_empty() {
@@ -301,11 +303,6 @@ impl Reader for SqliteReader {
                         after_seq = sequence;
                         continue;
                     }
-                    if let Some(l) = limit
-                        && delivered >= l
-                    {
-                        return;
-                    }
                     let acker = SqliteCursorAcker {
                         state: Arc::clone(&state),
                         notify: Arc::clone(&notify),
@@ -322,7 +319,6 @@ impl Reader for SqliteReader {
                     {
                         return;
                     }
-                    delivered += 1;
 
                     loop {
                         let settled = notify.notified();
@@ -333,6 +329,9 @@ impl Reader for SqliteReader {
                             if guard.last_acked >= sequence {
                                 after_seq = sequence;
                                 buffer.pop_front();
+                                if limit.acknowledge() {
+                                    return;
+                                }
                                 break;
                             }
                             if guard.pending_nack {

@@ -393,6 +393,11 @@ when it resumes from a persisted checkpoint. SQL subscriptions also expose
 `StopAt<C>` for finite replay: `Never` live-tails, `CurrentEnd` snapshots the
 current end at read start, and `Cursor(c)` stops at an inclusive cursor.
 
+`limit` on the Postgres, SQLite and fs subscriptions counts acknowledged events
+through `DeliveryLimit` (`io/position.rs`): a nacked event that is delivered
+again is one event, and the stream ends when the last one is acked. A new reader
+that redelivers inside its stream uses the same type instead of its own counter.
+
 ### Message + Acker
 
 `Message<A: Acker, C>` pairs an `Event` with an `Acker` and a

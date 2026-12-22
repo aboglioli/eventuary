@@ -64,7 +64,7 @@ pub use payload_codec::{
 
 pub use io::filter::{NamespacePattern, TopicPattern, TopicSet};
 pub use io::position::PartitionableSubscription;
-pub use io::position::{StartFrom, StartableSubscription, StopAt};
+pub use io::position::{DeliveryLimit, StartFrom, StartableSubscription, StopAt};
 pub use payload::{ContentType, Payload};
 pub use serialization::{SerializedEvent, SerializedPayload};
 pub use snapshot::{Snapshot, SnapshotEventId};

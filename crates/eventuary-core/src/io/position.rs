@@ -20,6 +20,36 @@ pub enum StopAt<C = NoCursor> {
     Cursor(C),
 }
 
+/// A subscription's `limit`: how many events a stream delivers before it ends.
+///
+/// It counts events the consumer acknowledged, so an event that is nacked and
+/// delivered again is one event, and the stream ends as soon as the last one is
+/// acknowledged instead of when the next one arrives. A reader that delivers one
+/// event at a time and waits for it to be settled owns one of these per stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryLimit {
+    remaining: Option<usize>,
+}
+
+impl DeliveryLimit {
+    pub fn new(limit: Option<usize>) -> Self {
+        Self { remaining: limit }
+    }
+
+    pub fn is_reached(&self) -> bool {
+        self.remaining == Some(0)
+    }
+
+    /// Counts one acknowledged event and returns whether the limit is now reached.
+    #[must_use = "the stream ends when the limit is reached"]
+    pub fn acknowledge(&mut self) -> bool {
+        if let Some(remaining) = &mut self.remaining {
+            *remaining = remaining.saturating_sub(1);
+        }
+        self.is_reached()
+    }
+}
+
 /// Capability trait for subscriptions that can be told to resume from a
 /// cursor. `CheckpointReader` calls `with_start(StartFrom::After(cursor))`
 /// on the inner subscription when it has a stored checkpoint.
@@ -84,6 +114,28 @@ mod tests {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct TestCursor(i64);
+
+    #[test]
+    fn delivery_limit_is_reached_after_that_many_acknowledged_events() {
+        let mut limit = DeliveryLimit::new(Some(2));
+        assert!(!limit.is_reached());
+        assert!(!limit.acknowledge());
+        assert!(limit.acknowledge());
+        assert!(limit.is_reached());
+        assert!(limit.acknowledge());
+    }
+
+    #[test]
+    fn delivery_limit_of_zero_is_reached_before_any_event() {
+        assert!(DeliveryLimit::new(Some(0)).is_reached());
+    }
+
+    #[test]
+    fn no_delivery_limit_is_never_reached() {
+        let mut limit = DeliveryLimit::new(None);
+        assert!(!limit.is_reached());
+        assert!(!limit.acknowledge());
+    }
 
     #[test]
     fn start_from_default_is_latest() {

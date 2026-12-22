@@ -12,7 +12,7 @@ use eventuary_core::io::reader::{
     PartitionedCursor,
 };
 use eventuary_core::io::stream::SpawnedStream;
-use eventuary_core::io::{Acker, Cursor, Filter, Message, Reader};
+use eventuary_core::io::{Acker, Cursor, DeliveryLimit, Filter, Message, Reader};
 use eventuary_core::partition::{HasPartition, Partition, PartitionGroup, PartitionSelection};
 use eventuary_core::{
     Error, PartitionableSubscription, Result, StartFrom, StartableSubscription, StopAt,
@@ -280,7 +280,7 @@ impl Reader for FsReader {
             .clamp(1, 10_000);
         let poll_interval = self.config.poll_interval;
         let filter = subscription.filter.clone();
-        let limit = subscription.limit;
+        let mut limit = DeliveryLimit::new(subscription.limit);
         let bounded = !matches!(subscription.stop_at, StopAt::Never);
 
         let state = Arc::new(Mutex::new(AckState {
@@ -290,7 +290,9 @@ impl Reader for FsReader {
         let notify = Arc::new(Notify::new());
 
         let handle = tokio::spawn(async move {
-            let mut delivered = 0usize;
+            if limit.is_reached() {
+                return;
+            }
             let mut buffer: VecDeque<(Record, Partition)> = VecDeque::new();
             loop {
                 if buffer.is_empty() {
@@ -347,11 +349,6 @@ impl Reader for FsReader {
                         advance(&mut cursors, partition.id(), offset);
                         continue;
                     }
-                    if let Some(l) = limit
-                        && delivered >= l
-                    {
-                        return;
-                    }
                     let acker = FsCursorAcker {
                         state: Arc::clone(&state),
                         notify: Arc::clone(&notify),
@@ -366,7 +363,6 @@ impl Reader for FsReader {
                     {
                         return;
                     }
-                    delivered += 1;
 
                     let mut nacked = false;
                     loop {
@@ -378,6 +374,9 @@ impl Reader for FsReader {
                             if guard.acked(partition.id(), offset) {
                                 buffer.pop_front();
                                 advance(&mut cursors, partition.id(), offset);
+                                if limit.acknowledge() {
+                                    return;
+                                }
                                 break;
                             }
                             if guard.pending_nack {

@@ -737,3 +737,42 @@ async fn a_plain_checkpoint_reader_skips_events_appended_while_a_never_acked_gro
 
     assert!(keys.is_empty());
 }
+
+#[tokio::test]
+async fn postgres_reader_limit_counts_a_redelivered_event_once_and_ends_at_the_last_ack() {
+    let (_c, pool) = start_postgres().await;
+    let writer = make_writer(pool.clone());
+    for key in ["k0", "k1"] {
+        writer
+            .write(&ev("acme", "/x", "thing.happened", key))
+            .await
+            .unwrap();
+    }
+
+    let reader = PgReader::new(pool, fast_config());
+    let mut stream = reader
+        .read(PgSubscription {
+            limit: Some(2),
+            ..sub_for("acme")
+        })
+        .await
+        .unwrap();
+
+    let mut next = async || {
+        timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("the stream answers in time")
+            .map(|message| message.unwrap())
+    };
+    let first = next().await.expect("the first event");
+    first.nack().await.unwrap();
+    let redelivery = next().await.expect("the first event again");
+    assert_eq!(redelivery.event().key().as_str(), "k0");
+    redelivery.ack().await.unwrap();
+    let second = next()
+        .await
+        .expect("the limit still has room for the second event");
+    assert_eq!(second.event().key().as_str(), "k1");
+    second.ack().await.unwrap();
+    assert!(next().await.is_none());
+}
