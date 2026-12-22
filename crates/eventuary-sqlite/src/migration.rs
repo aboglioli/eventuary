@@ -113,6 +113,7 @@ impl SqliteSchema {
                     .iter()
                     .fold(migration.sql.to_owned(), |sql, (token, relation)| {
                         sql.replace(token, &relation.render())
+                            .replace(&table_name_token(token), relation.table())
                     }),
             })
             .collect();
@@ -352,6 +353,12 @@ fn checksum(sql: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// `{events}` renders the relation; `{events_name}` renders its bare table name, which
+/// index names are built from so that two tables of one component never share one.
+fn table_name_token(token: &str) -> String {
+    format!("{}_name}}", token.trim_end_matches('}'))
+}
+
 fn push_statements(script: &mut String, sql: &str) {
     script.push_str(sql);
     if !script.ends_with('\n') {
@@ -402,6 +409,25 @@ mod tests {
         applied: &[AppliedMigration],
     ) -> Result<Vec<&'static str>> {
         Ok(schema.pending(applied)?.iter().map(|m| m.name).collect())
+    }
+
+    const INDEXED: &[Migration] = &[Migration {
+        name: "0001_init",
+        sql: "CREATE INDEX IF NOT EXISTS \"{orders_name}_total_idx\" ON {orders} (total);\n",
+    }];
+
+    #[test]
+    fn index_names_follow_the_table_name() {
+        let relation = SqliteRelationName::new("archived_orders").unwrap();
+        let schema = SqliteSchema::new(INDEXED, &[("{orders}", &relation)]);
+
+        assert_eq!(
+            schema.sql(),
+            format!(
+                "CREATE INDEX IF NOT EXISTS \"archived_orders_total_idx\" ON {} (total);\n",
+                relation.render()
+            )
+        );
     }
 
     #[test]

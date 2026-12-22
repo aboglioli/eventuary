@@ -7,6 +7,7 @@ use eventuary_core::Error;
 use eventuary_sqlite::database::{SqliteConn, SqliteDatabase};
 use eventuary_sqlite::dedupe::{SqliteDedupeStore, SqliteDedupeStoreConfig};
 use eventuary_sqlite::migration::SqliteMigrator;
+use eventuary_sqlite::relation::SqliteRelationName;
 use eventuary_sqlite::writer::{SqliteWriter, SqliteWriterConfig};
 
 fn ledger(conn: &Connection) -> Vec<(String, String, String)> {
@@ -205,4 +206,56 @@ fn connect_rejects_a_database_migrated_by_a_newer_release() {
         matches!(&error, Error::Config(message) if message.contains("0099_from_the_future")),
         "{error}"
     );
+}
+
+fn index_names(conn: &Connection, table: &str) -> Vec<String> {
+    conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1 \
+         AND name NOT LIKE 'sqlite_autoindex%' ORDER BY name",
+    )
+    .unwrap()
+    .query_map([table], |row| row.get(0))
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+#[test]
+fn a_second_event_log_in_the_same_database_gets_its_own_indexes() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    connect_writer(&conn);
+
+    let config = SqliteWriterConfig {
+        events_relation: SqliteRelationName::new("audit_events").unwrap(),
+        ..SqliteWriterConfig::default()
+    };
+    SqliteWriter::connect(Arc::clone(&conn), config).unwrap();
+
+    let conn = conn.lock().unwrap();
+    let of_events: Vec<String> = index_names(&conn, "events")
+        .into_iter()
+        .map(|name| name.replacen("events_", "audit_events_", 1))
+        .collect();
+    let of_audit_events = index_names(&conn, "audit_events");
+    assert!(!of_audit_events.is_empty());
+    assert_eq!(of_audit_events, of_events);
+}
+
+#[test]
+fn connect_replaces_the_index_names_of_an_earlier_release() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    connect_writer(&conn);
+    let current = index_names(&conn.lock().unwrap(), "events");
+    conn.lock()
+        .unwrap()
+        .execute_batch(
+            "DROP INDEX events_timestamp_idx; \
+             CREATE INDEX idx_events_timestamp ON events (timestamp); \
+             DROP TABLE eventuary_migrations;",
+        )
+        .unwrap();
+
+    connect_writer(&conn);
+
+    assert_eq!(index_names(&conn.lock().unwrap(), "events"), current);
 }

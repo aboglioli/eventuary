@@ -193,7 +193,7 @@ async fn event_log_indexes_organization_namespace_key_transaction_and_sequence()
 
     let row = sqlx::query(
         "SELECT indexdef FROM pg_indexes WHERE tablename = 'events' \
-         AND indexname = 'idx_events_org_namespace_key_tx_sequence'",
+         AND indexname = 'events_org_namespace_key_tx_sequence_idx'",
     )
     .fetch_one(&pool)
     .await

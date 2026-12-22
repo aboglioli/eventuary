@@ -353,7 +353,7 @@ async fn pending_sql_applied_by_hand_leaves_nothing_for_connect_to_do() {
     assert!(
         index_names(&pool)
             .await
-            .contains(&"idx_events_tx_sequence".to_owned())
+            .contains(&"events_tx_sequence_idx".to_owned())
     );
 }
 
@@ -399,5 +399,83 @@ async fn connect_rejects_a_database_migrated_by_a_newer_release() {
     assert!(
         matches!(&error, Error::Config(message) if message.contains("0099_from_the_future")),
         "{error}"
+    );
+}
+
+async fn indexes_of(pool: &PgPool, table: &str) -> Vec<(i64, String)> {
+    sqlx::query_as(
+        "SELECT i.indexrelid::bigint, c.relname::text FROM pg_index i \
+         JOIN pg_class c ON c.oid = i.indexrelid \
+         WHERE i.indrelid = $1::regclass AND NOT i.indisprimary AND NOT i.indisunique \
+         ORDER BY c.relname",
+    )
+    .bind(table)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn connect_audit_writer(pool: &PgPool) {
+    let config = PgWriterConfig {
+        events_relation: PgRelationName::new("audit_events").unwrap(),
+        ..PgWriterConfig::default()
+    };
+    PgWriter::connect(pool.clone(), config).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_event_log_in_the_same_schema_gets_its_own_indexes() {
+    let (_container, pool) = start_postgres().await;
+    connect_writer(&pool).await;
+
+    connect_audit_writer(&pool).await;
+
+    let of_events: Vec<String> = indexes_of(&pool, "events")
+        .await
+        .into_iter()
+        .map(|(_, name)| name.replacen("events_", "audit_events_", 1))
+        .collect();
+    let of_audit_events: Vec<String> = indexes_of(&pool, "audit_events")
+        .await
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert!(!of_audit_events.is_empty());
+    assert_eq!(of_audit_events, of_events);
+}
+
+#[tokio::test]
+async fn connect_renames_the_indexes_a_0_3_0_event_log_keeps_instead_of_building_them_again() {
+    let (_container, pool) = start_postgres().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(
+        EVENT_LOG_OF_0_3_0
+            .replace("EXISTS events (", "EXISTS audit_events (")
+            .replace("ON events ", "ON audit_events "),
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = indexes_of(&pool, "audit_events").await;
+    let timestamp_index = before
+        .iter()
+        .find(|(_, name)| name == "idx_events_timestamp")
+        .unwrap()
+        .0;
+
+    connect_audit_writer(&pool).await;
+
+    let after = indexes_of(&pool, "audit_events").await;
+    assert!(after.contains(&(timestamp_index, "audit_events_timestamp_idx".to_owned())));
+    assert!(
+        after
+            .iter()
+            .all(|(_, name)| name.starts_with("audit_events_"))
+    );
+    let (_fresh_container, fresh) = start_postgres().await;
+    connect_audit_writer(&fresh).await;
+    let names = |rows: Vec<(i64, String)>| rows.into_iter().map(|row| row.1).collect::<Vec<_>>();
+    assert_eq!(
+        names(after),
+        names(indexes_of(&fresh, "audit_events").await)
     );
 }
