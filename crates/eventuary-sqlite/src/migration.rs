@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use eventuary_core::{Error, Result};
@@ -285,14 +285,13 @@ impl SqliteSchema {
             .map_err(store)?;
         rows.into_iter()
             .map(|(name, checksum, applied_at)| {
-                let applied_at = DateTime::parse_from_rfc3339(&applied_at)
-                    .map_err(|e| {
-                        Error::Store(format!(
-                            "migration {name} of {} has applied_at {applied_at}: {e}",
-                            self.component
-                        ))
-                    })?
-                    .with_timezone(&Utc);
+                let applied_at = parse_applied_at(&applied_at).ok_or_else(|| {
+                    Error::Store(format!(
+                        "migration {name} of {} has applied_at {applied_at}, \
+                         which is not a UTC timestamp SQLite writes",
+                        self.component
+                    ))
+                })?;
                 Ok(AppliedMigration {
                     name,
                     checksum,
@@ -425,6 +424,17 @@ const LEDGER_CREATION_SQL: &str = "CREATE TABLE IF NOT EXISTS eventuary_migratio
      applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), \
      PRIMARY KEY (relations, name)\
  )";
+
+/// Reads the ledger's own format and the one `CURRENT_TIMESTAMP` and `datetime('now')`
+/// write, which is what a row inserted by hand usually carries. Both are UTC.
+fn parse_applied_at(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .map(|at| at.with_timezone(&Utc))
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").map(|at| at.and_utc())
+        })
+        .ok()
+}
 
 /// FNV-1a over the file as written, without carriage returns, so a checkout that
 /// converts line endings records the same value.

@@ -11,15 +11,18 @@ use tokio::time::timeout;
 use eventuary_core::io::ConsumerGroupId;
 use eventuary_core::io::filter::EventFilter;
 use eventuary_core::io::reader::{
-    CheckpointReader, CheckpointScope, CheckpointStore, CheckpointSubscription, PartitionedCursor,
-    PartitionedReader, PartitionedReaderConfig, PartitionedSubscription,
+    CachedStallProbe, CheckpointReader, CheckpointScope, CheckpointStore, CheckpointSubscription,
+    PartitionedCursor, PartitionedReader, PartitionedReaderConfig, PartitionedSubscription, Stall,
+    StallDetectorConfig, StallDetectorReader, StallHooks,
 };
 use eventuary_core::io::{Reader, StreamId, Writer};
 use eventuary_core::partition::{EventKeyPartitionKeyResolver, Fnv1a64PartitionHasher};
 use eventuary_core::{Event, OrganizationId, Payload, StartFrom, StopAt};
 use eventuary_postgres::checkpoint::{PgCheckpointStore, PgCheckpointStoreConfig};
 use eventuary_postgres::database::PgDatabase;
-use eventuary_postgres::reader::{PgCursor, PgReader, PgReaderConfig, PgSubscription};
+use eventuary_postgres::reader::{
+    PgCursor, PgReader, PgReaderConfig, PgStallProbe, PgSubscription,
+};
 use eventuary_postgres::writer::{PgPartitioningConfig, PgWriter, PgWriterConfig};
 
 fn writer_config() -> PgWriterConfig {
@@ -370,4 +373,79 @@ async fn checkpoint_over_partitioned_resumes_and_skips_acked_events() {
     let mut combined: std::collections::HashSet<String> = acked_keys.into_iter().collect();
     combined.extend(resumed_keys);
     assert_eq!(combined.len(), 8, "combined total should be 8");
+}
+
+struct StallReports(tokio::sync::mpsc::UnboundedSender<Stall>);
+
+impl StallHooks for StallReports {
+    fn on_stall(&self, stall: &Stall) {
+        let _ = self.0.send(stall.clone());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stall_detector_under_partitioned_and_checkpoint_readers_reports_and_then_checkpoints() {
+    let (_c, pool) = start_postgres().await;
+    let writer = make_writer(pool.clone());
+    let mut open = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_current_xact_id()")
+        .execute(&mut *open)
+        .await
+        .unwrap();
+    for i in 0..6 {
+        writer
+            .write(&ev("acme", "/x", "thing.happened", &format!("k{i}")))
+            .await
+            .unwrap();
+    }
+
+    let (reports, mut reported) = tokio::sync::mpsc::unbounded_channel();
+    let probe = CachedStallProbe::new(
+        PgStallProbe::new(pool.clone(), &PgReaderConfig::default()),
+        Duration::from_millis(50),
+    );
+    let watched = StallDetectorReader::with_config(
+        PgReader::new(pool.clone(), fast_config()),
+        probe,
+        StallReports(reports),
+        StallDetectorConfig::new(Duration::from_millis(50), Duration::from_millis(300)).unwrap(),
+    );
+    let partitioned = PartitionedReader::source(
+        watched,
+        PartitionedReaderConfig {
+            partition_count: NonZeroU32::new(4).unwrap(),
+            ..PartitionedReaderConfig::default()
+        },
+    );
+    let store = PgCheckpointStore::<PartitionedCursor<PgCursor>>::new(
+        pool.clone(),
+        PgCheckpointStoreConfig::default(),
+    );
+    let checkpointed = CheckpointReader::new(partitioned, store.clone());
+    let mut stream = checkpointed
+        .read(CheckpointSubscription::new(
+            PartitionedSubscription::new(sub_for("acme")),
+            scope(),
+        ))
+        .await
+        .unwrap();
+
+    let stall = timeout(Duration::from_secs(10), reported.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stall.held_back(), 6);
+
+    open.rollback().await.unwrap();
+
+    for _ in 0..6 {
+        let message = timeout(Duration::from_secs(10), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        message.ack().await.unwrap();
+    }
+    drop(stream);
+    assert!(!store.load_scope(&scope()).await.unwrap().is_empty());
 }
