@@ -28,7 +28,9 @@ pub use consumer_group_id::ConsumerGroupId;
 pub use duplex::Duplex;
 pub use message::Message;
 pub use owner_id::OwnerId;
-pub use position::{PartitionableSubscription, StartFrom, StartableSubscription, StopAt};
+pub use position::{
+    DeliveryLimit, PartitionableSubscription, StartFrom, StartableSubscription, StopAt,
+};
 pub use stream_id::StreamId;
 pub use subscriber::Subscriber;
 

@@ -684,3 +684,43 @@ async fn sqlite_reader_redelivers_a_nacked_event_once_per_nack() {
         "the redelivery was sent again before it was settled"
     );
 }
+
+#[tokio::test]
+async fn sqlite_reader_limit_counts_a_redelivered_event_once_and_ends_at_the_last_ack() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    SqliteWriter::prepare_schema(&db.conn(), &writer_config()).unwrap();
+    let writer = SqliteWriter::new_with_config(db.conn(), writer_config());
+    for key in ["k0", "k1"] {
+        writer
+            .write(&ev("acme", "/x", "thing.happened", key))
+            .await
+            .unwrap();
+    }
+
+    let reader = SqliteReader::new(db.conn(), fast_config());
+    let mut stream = reader
+        .read(SqliteSubscription {
+            limit: Some(2),
+            ..sub_for("acme")
+        })
+        .await
+        .unwrap();
+
+    let mut next = async || {
+        timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("the stream answers in time")
+            .map(|message| message.unwrap())
+    };
+    let first = next().await.expect("the first event");
+    first.nack().await.unwrap();
+    let redelivery = next().await.expect("the first event again");
+    assert_eq!(redelivery.event().key().as_str(), "k0");
+    redelivery.ack().await.unwrap();
+    let second = next()
+        .await
+        .expect("the limit still has room for the second event");
+    assert_eq!(second.event().key().as_str(), "k1");
+    second.ack().await.unwrap();
+    assert!(next().await.is_none());
+}

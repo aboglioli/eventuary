@@ -51,6 +51,14 @@ this check.
   builds the indexes again, which takes time on a large file. A PostgreSQL index
   name over 63 bytes is rejected with `Error::Config`.
 
+- `limit` on a `PgSubscription`, `SqliteSubscription` or `FsSubscription` counts
+  each event once. A nacked event used up one more of the limit every time it
+  was delivered again, so the stream delivered fewer events than asked for, and
+  it ended without redelivering an event that was nacked when the limit was
+  already used up. The stream now also ends when the last event is acked; it used
+  to end only when one more event arrived. The rule lives in
+  `eventuary::io::DeliveryLimit`.
+
 - The script `pending_sql` returns now runs in transactions, like `run` does: one
   per migration on PostgreSQL, one for the whole script on SQLite. Applied by
   hand, a script that failed part of the way could leave half a migration behind

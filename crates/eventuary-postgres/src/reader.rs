@@ -17,7 +17,7 @@ use eventuary_core::io::reader::{
     PartitionedCursor, StartResolver,
 };
 use eventuary_core::io::stream::SpawnedStream;
-use eventuary_core::io::{Acker, Cursor, Filter, Message, Reader};
+use eventuary_core::io::{Acker, Cursor, DeliveryLimit, Filter, Message, Reader};
 use eventuary_core::partition::{HasPartition, Partition, PartitionGroup, PartitionSelection};
 use eventuary_core::{
     Error, PartitionableSubscription, Result, SerializedEvent, SerializedPayload, StartFrom,
@@ -276,7 +276,7 @@ impl Reader for PgReader {
             .unwrap_or(config.default_batch_size)
             .clamp(1, 1000);
         let filter = subscription.filter.clone();
-        let limit = subscription.limit;
+        let mut limit = DeliveryLimit::new(subscription.limit);
         let partitions = subscription.partitions.clone();
 
         let (mut after, lower_bound_ts) =
@@ -303,7 +303,9 @@ impl Reader for PgReader {
         let notify = Arc::new(Notify::new());
 
         let handle = tokio::spawn(async move {
-            let mut delivered = 0usize;
+            if limit.is_reached() {
+                return;
+            }
             let mut buffer: VecDeque<(SerializedEvent, StreamPosition, Partition)> =
                 VecDeque::new();
             loop {
@@ -358,11 +360,6 @@ impl Reader for PgReader {
                         after = position;
                         continue;
                     }
-                    if let Some(l) = limit
-                        && delivered >= l
-                    {
-                        return;
-                    }
                     let acker = PgCursorAcker {
                         state: Arc::clone(&state),
                         notify: Arc::clone(&notify),
@@ -380,7 +377,6 @@ impl Reader for PgReader {
                     {
                         return;
                     }
-                    delivered += 1;
 
                     loop {
                         let settled = notify.notified();
@@ -391,6 +387,9 @@ impl Reader for PgReader {
                             if guard.last_acked >= position {
                                 after = position;
                                 buffer.pop_front();
+                                if limit.acknowledge() {
+                                    return;
+                                }
                                 break;
                             }
                             if guard.pending_nack {

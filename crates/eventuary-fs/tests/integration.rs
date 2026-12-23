@@ -855,3 +855,40 @@ async fn retention_removing_unread_events_surfaces_an_error() {
         ),
     }
 }
+
+#[tokio::test]
+async fn limit_counts_a_redelivered_event_once_and_ends_at_the_last_ack() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = FsWriter::open(dir.path(), FsWriterConfig::default()).unwrap();
+    for key in ["k0", "k1"] {
+        writer.write(&ev("order.created", key)).await.unwrap();
+    }
+    writer.sync().await.unwrap();
+
+    let reader = FsReader::open(dir.path(), fast()).unwrap();
+    let mut stream = reader
+        .read(FsSubscription {
+            limit: Some(2),
+            ..FsSubscription::earliest()
+        })
+        .await
+        .unwrap();
+
+    let mut next = async || {
+        timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("the stream answers in time")
+            .map(|message| message.unwrap())
+    };
+    let first = next().await.expect("the first event");
+    first.nack().await.unwrap();
+    let redelivery = next().await.expect("the first event again");
+    assert_eq!(redelivery.event().key().as_str(), "k0");
+    redelivery.ack().await.unwrap();
+    let second = next()
+        .await
+        .expect("the limit still has room for the second event");
+    assert_eq!(second.event().key().as_str(), "k1");
+    second.ack().await.unwrap();
+    assert!(next().await.is_none());
+}
