@@ -6,6 +6,8 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
 **Upgrading a PostgreSQL event log from 0.3.0:** stop every reader of the earlier
 release first. It stores cursors without `tx_id`, and a new reader that resumes
 from one replays everything written since the upgrade.
