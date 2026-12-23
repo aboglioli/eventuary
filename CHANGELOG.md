@@ -6,7 +6,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-21
+## [0.4.0] - 2026-12-23
 
 **Upgrading a PostgreSQL event log from 0.3.0:** stop every reader of the earlier
 release first. It stores cursors without `tx_id`, and a new reader that resumes
@@ -32,7 +32,9 @@ this check.
   threshold while the stream delivers nothing. `PgStallProbe` reports the
   transaction that holds a `PgReader` back and how many events wait behind it;
   `LogStallHooks` logs the stall through `tracing`. The interval and threshold
-  are set with `StallDetectorConfig`.
+  are set with `StallDetectorConfig`. `CachedStallProbe` shares one probe
+  between the streams that watch the same source, so they cost one query per
+  interval instead of one each.
 - `PgMigrator::verify` and `SqliteMigrator::verify` (and `verify` on a single
   component's schema) check that the database is at the schema version the
   release works with and change nothing. They return `Error::Config` when a

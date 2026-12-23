@@ -324,8 +324,8 @@ pub use replay_then_live::{
 };
 pub use seeding::{SeedingCheckpointReader, StartResolver};
 pub use stall::{
-    Blockage, LogStallHooks, Stall, StallDetectorConfig, StallDetectorReader, StallDetectorStream,
-    StallHooks, StallProbe,
+    Blockage, CachedStallProbe, LogStallHooks, Stall, StallDetectorConfig, StallDetectorReader,
+    StallDetectorStream, StallHooks, StallProbe,
 };
 pub use supervised::{SupervisedAcker, SupervisedConfig, SupervisedReader};
 pub use timeout::{TimeoutAcker, TimeoutReader, TimeoutStream};
