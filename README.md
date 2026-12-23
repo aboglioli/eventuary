@@ -654,6 +654,41 @@ Use one instance per consumer group; with several instances use
 `CoordinatedReader`. `Reader`, `PgReader` and `CheckpointReader` are unchanged:
 the capability is opt-in. Other backends add a `StartResolver` the same way.
 
+### Detecting a stalled reader
+
+A PostgreSQL reader delivers nothing while a transaction older than the waiting
+events is still running, and from the outside that looks the same as a log with
+no new events. `StallDetectorReader` wraps a reader and asks a `StallProbe`,
+every `check_every`, whether the source holds stored events back. When the same
+cause lasts for `threshold` and the stream delivered nothing in that time, it
+calls `StallHooks::on_stall` at every check, and `on_recover` once when the stall
+ends. It changes nothing else: messages, ackers and cursors pass through.
+
+```rust,ignore
+use eventuary::io::reader::{LogStallHooks, StallDetectorConfig, StallDetectorReader};
+use eventuary::postgres::reader::PgStallProbe;
+
+let probe = PgStallProbe::new(pool.clone(), &reader_config);
+let reader = StallDetectorReader::with_config(
+    source,
+    probe,
+    LogStallHooks,
+    StallDetectorConfig::new(Duration::from_secs(10), Duration::from_secs(30))?,
+);
+```
+
+`StallDetectorReader::new(source, probe)` uses those values and `LogStallHooks`,
+which logs a `tracing` warning with the cause, the number of held events and how
+long they have been held. Implement `StallHooks` to raise a metric or an alert
+instead. The Postgres cause is `transaction <id> is still running`; find its
+session with
+`SELECT pid, usename, xact_start, state, query FROM pg_stat_activity WHERE backend_xid = '<id>'`.
+
+The probe looks at the whole event log, so a reader whose filter matches none of
+the held events reports the stall too. It runs one indexed query per check and
+counts at most 10,000 held events. Put the detector directly around the source
+reader, under `CheckpointReader` or `PartitionedReader`.
+
 ## Partitioned Readers
 
 Default partitioning hashes `Event::key()` with FNV-1a. Because `key` is required, all default reader and writer partitioning paths are deterministic by stream/entity identity. Use custom `PartitionKeyResolver` implementations when partitioning by organization, topic, namespace, metadata, or a composite key.
@@ -1402,6 +1437,8 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
   database cluster, a long-running or `idle in transaction` session anywhere
   delays every reader until it ends. Keep the event log on a database without
   long transactions and set `idle_in_transaction_session_timeout`.
+  `StallDetectorReader` with `PgStallProbe` reports it while it happens; see
+  "Detecting a stalled reader".
 - Transaction ids belong to one cluster. After restoring a dump into another
   cluster, or copying the events with logical replication, the rows can carry
   ids the new cluster has not reached, and `PgReader` returns `Error::Config`.

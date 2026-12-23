@@ -110,6 +110,7 @@ crates/
 │           │   ├── coordinated.rs     # CoordinatedReader + PartitionCoordinator + PartitionLease + Generation
 │           │   ├── seeding.rs         # SeedingCheckpointReader + StartResolver (opt-in: persist the initial position of a group with no checkpoint)
 │           │   ├── supervised.rs      # SupervisedReader + SupervisedConfig + SupervisedAcker (capped-backoff reopen, resume after the last acked cursor)
+│           │   ├── stall.rs           # StallDetectorReader + StallProbe + Blockage + Stall + StallHooks + LogStallHooks + StallDetectorConfig (reports stored events that stay undeliverable)
 │           │   └── checkpoint.rs      # CheckpointReader + CheckpointAcker + CheckpointStore trait + CheckpointKey/Scope + MissingCheckpointPolicy / InvalidCursorPolicy
 │           ├── acker.rs    # Acker trait + Dyn/Box/Arc + AckerExt + submod owner
 │           ├── acker/
@@ -601,6 +602,7 @@ single source. Cross-cutting concerns live in generic core wrappers in
 | `MergeReader<R1, R2>` | `MergeAcker<R1::Acker, R2::Acker>` / `MergeCursor<R1::Cursor, R2::Cursor>` | Combine two readers into one stream. `MergeStrategy::Fair` (default; `futures::stream::select`), `LeftPriority`, or `Weighted { left, right }` for biased polling when both sides are ready. `MergeCursor` impls `Cursor` so the merged stream composes under `CheckpointReader`. |
 | `OutcomeRouterReader<R>` | `OutcomeRouterAcker<R::Acker>` / passthrough | Route original delivered events to optional delivery / ack / nack writers. Constructors: `on_ack`, `on_nack`, `on_ack_and_nack`, `on_delivery`; builders: `with_ack_writer`, `with_nack_writer`, `with_delivery_writer`, `with_nack_disposition`, `with_delivery_disposition`. `NackDisposition::NackInner` preserves redelivery; `AckInnerAfterRoute` moves nacked events to the side flow after a successful route write. `DeliveryDisposition::RequireRoute` (default) nacks the inner with `NackReason::RouteFailed` and surfaces the error when the delivery route fails; `BestEffort` swallows the route error and still delivers the original message. Mapping belongs in `MapWriter` / `TryMapWriter` / `FlatMapWriter`, not in this reader. |
 | `ReplayThenLiveReader<R, L>` | `ReplayLiveAcker<R::Acker, L::Acker>` / `ReplayLiveCursor<R::Cursor, L::Cursor>` | Historical-then-live phase switch (e.g., Postgres replay → Kafka live). `ReplayThenLiveConfig::overlap_dedupe_capacity: Option<NonZeroUsize>` records the last N replay event ids and silently acks any live event whose id matches. |
+| `StallDetectorReader<R, B, H>` | passthrough | Observe only. A background task per open stream asks a `StallProbe` every `check_every` whether the source holds events back; a `Blockage` with the same cause that lasts `threshold` while the stream delivers nothing is a `Stall`, reported through `StallHooks` (`on_stall` at every check, `on_recover` once, `on_probe_error`). `LogStallHooks` logs through `tracing`. The task is aborted when the stream ends or is dropped. |
 
 Identity for the checkpoint store is `CheckpointKey { scope: { group,
 stream_id }, cursor_id: CursorId }`. Unpartitioned consumers use
@@ -618,7 +620,7 @@ copies the closest one instead of inventing another.
 | The capability is... | Shape | Existing examples |
 |----------------------|-------|-------------------|
 | Data the subscription carries and a wrapper rewrites (where to start, which partitions) | A trait on the **subscription**, a `Self -> Self` builder generic over the cursor. Wrappers bound it as `R::Subscription: X<R::Cursor>`; each backend's subscription type implements it. | `StartableSubscription<C>`, `PartitionableSubscription<C>` |
-| Something with I/O or durable state that a wrapper calls (a store, a coordinator, a resolver) | A standalone **collaborator** trait: `Clone + Send + Sync + 'static`, generic over the cursor or subscription it works on, not over the payload unless it handles events. The backend implements it as a `Pg*` / `Sqlite*` type built from its pool and config. The wrapper takes it as a constructor argument. | `CheckpointStore<C>`, `PartitionCoordinator<C>`, `WatermarkStore`, `DedupeStore`, `BufferStore` |
+| Something with I/O or durable state that a wrapper calls (a store, a coordinator, a resolver) | A standalone **collaborator** trait: `Clone + Send + Sync + 'static`, generic over the cursor or subscription it works on, not over the payload unless it handles events. The backend implements it as a `Pg*` / `Sqlite*` type built from its pool and config. The wrapper takes it as a constructor argument. | `CheckpointStore<C>`, `PartitionCoordinator<C>`, `WatermarkStore`, `DedupeStore`, `BufferStore`, `StallProbe` |
 | Cross-cutting behaviour around a reader | A **wrapper** `XReader<R, ...>` in `eventuary-core/src/io/reader/`, with `new` and `with_config`, bounds on the inner reader's associated types, and its own `Subscription`, `Acker` and `Stream` when it changes them. | `CheckpointReader`, `PartitionedReader`, `RecoverReader`, `SupervisedReader` |
 | Builder sugar on an existing type | An **extension trait** with a blanket impl. Only for adapters such as boxing, never for a capability a backend opts into. | `ReaderExt`, `WriterExt`, `ReaderTypedExt` |
 
@@ -841,6 +843,12 @@ Columns follow one order in every table: identity and keys first, then the conte
   `tx_id` deserializes as transaction `0`. Delivery order is commit-compatible,
   not sequence order, and the horizon is cluster-wide: a long transaction
   anywhere delays every reader.
+- `PgStallProbe` is the `StallProbe` for `StallDetectorReader`: it returns the
+  reader's horizon and the number of committed rows at or above it (counted up to
+  10,000). The cause is the id of the oldest running transaction, so a horizon
+  that moves is a new cause and never becomes a stall. It is log-wide, not per
+  subscription. SQLite and fs have nothing that holds stored events back and ship
+  no probe.
 - `PgStartResolver` reuses the reader's `resolve_initial_position` for
   `SeedingCheckpointReader`.
 - `PgCheckpointStore<C>` owns the configured offsets relation and
@@ -1581,6 +1589,16 @@ Worth knowing when changing the codebase:
   something the caller already knew. The cache is raised only after the store accepts the
   write, so a failed save cannot leave the reader dropping the redelivery of an event it
   never recorded.
+- **A stall is detected beside the reader, not inside it.** `PgReader` cannot tell
+  an empty log from one whose rows are held behind an open transaction: both are
+  an empty poll. Counting empty polls in the reader would warn on every idle log,
+  and a count of held rows alone would warn on every busy one, where some row is
+  always above the horizon for an instant. `StallDetectorReader` keeps the reader
+  unchanged and asks a `StallProbe` collaborator, which reports what holds events
+  back as well as how many. Only the same cause, seen for the whole threshold with
+  nothing delivered, is a stall. The detector observes and reports; ending or
+  reopening a stream stays with `SupervisedReader`, and what to do with the
+  report stays with `StallHooks`.
 - **A Postgres reader's cursor is `(tx_id, sequence)`, not `sequence`.** A sequence
   value is taken when a row is inserted but the row is visible only when its
   transaction commits, so a reader that trusts `sequence > cursor` steps over a

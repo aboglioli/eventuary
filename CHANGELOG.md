@@ -24,6 +24,13 @@ this check.
   components you list, print them as a script together with their ledger rows,
   or apply them. Every SQL component has a `schema(config)` function that
   returns its migrations for the configured relation names.
+- `StallDetectorReader` (`eventuary::io::reader`) reports a reader that cannot
+  deliver events its source already stores. It asks a `StallProbe` at an interval
+  and calls `StallHooks` when the same cause holds events back for longer than a
+  threshold while the stream delivers nothing. `PgStallProbe` reports the
+  transaction that holds a `PgReader` back and how many events wait behind it;
+  `LogStallHooks` logs the stall through `tracing`. The interval and threshold
+  are set with `StallDetectorConfig`.
 - `PgMigrator::verify` and `SqliteMigrator::verify` (and `verify` on a single
   component's schema) check that the database is at the schema version the
   release works with and change nothing. They return `Error::Config` when a

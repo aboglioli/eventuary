@@ -7,11 +7,14 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 use tokio::time::timeout;
 
+use eventuary_core::io::reader::{
+    Stall, StallDetectorConfig, StallDetectorReader, StallHooks, StallProbe,
+};
 use eventuary_core::io::{Acker, Message, Reader, Writer};
 use eventuary_core::{Error, Event, Payload, StartFrom, StopAt};
 use eventuary_postgres::database::PgDatabase;
 use eventuary_postgres::reader::{
-    PgCursor, PgCursorAcker, PgReader, PgReaderConfig, PgSubscription,
+    PgCursor, PgCursorAcker, PgReader, PgReaderConfig, PgStallProbe, PgSubscription,
 };
 use eventuary_postgres::writer::{PgWriter, PgWriterConfig};
 
@@ -355,4 +358,69 @@ async fn reader_delivers_copied_events_once_the_transaction_counter_has_passed_t
 
     assert_eq!(next_key(&mut stream).await, "copied");
     assert_eq!(next_key(&mut stream).await, "written-after");
+}
+
+struct StallReports(tokio::sync::mpsc::UnboundedSender<(bool, Stall)>);
+
+impl StallHooks for StallReports {
+    fn on_stall(&self, stall: &Stall) {
+        let _ = self.0.send((true, stall.clone()));
+    }
+
+    fn on_recover(&self, stall: &Stall) {
+        let _ = self.0.send((false, stall.clone()));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transaction_left_open_is_reported_as_a_stall_until_it_ends() {
+    let (_c, pool) = start_postgres().await;
+    let writer = PgWriter::new(pool.clone());
+    let probe = PgStallProbe::new(pool.clone(), &PgReaderConfig::default());
+    assert_eq!(probe.blockage().await.unwrap(), None);
+
+    let mut open = pool.begin().await.unwrap();
+    let open_id: i64 = sqlx::query_scalar("SELECT pg_current_xact_id()::text::bigint")
+        .fetch_one(&mut *open)
+        .await
+        .unwrap();
+    assert_eq!(probe.blockage().await.unwrap(), None);
+    writer.write(&event("held")).await.unwrap();
+
+    let (reports, mut reported) = tokio::sync::mpsc::unbounded_channel();
+    let detector = StallDetectorReader::with_config(
+        reader(&pool),
+        probe,
+        StallReports(reports),
+        StallDetectorConfig::new(Duration::from_millis(50), Duration::from_millis(300)).unwrap(),
+    );
+    let mut stream = detector
+        .read(subscription(StartFrom::Earliest, StopAt::Never))
+        .await
+        .unwrap();
+
+    let (is_stalled, stall) = timeout(PATIENCE, reported.recv()).await.unwrap().unwrap();
+    assert!(is_stalled);
+    assert_eq!(
+        stall.cause(),
+        format!("transaction {open_id} is still running")
+    );
+    assert_eq!(stall.held_back(), 1);
+    assert!(stall.blocked_for() >= Duration::from_millis(300));
+    assert_quiet(&mut stream).await;
+
+    open.rollback().await.unwrap();
+
+    assert_eq!(next_key(&mut stream).await, "held");
+    let recovered = timeout(PATIENCE, async {
+        loop {
+            match reported.recv().await {
+                Some((true, _)) => continue,
+                other => break other,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(recovered, Some((false, _))));
 }
