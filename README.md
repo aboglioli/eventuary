@@ -1268,8 +1268,35 @@ migrator.run().await?;                      // or let Eventuary apply it
 ```
 
 `pending_sql` returns the pending migrations together with their ledger rows, so
-a database migrated with that script is one `connect` treats as up to date.
+a database migrated with that script is one `connect` treats as up to date. The
+script uses the same transactions as `run`: one per migration on PostgreSQL, one
+for the whole script on SQLite. A script that fails leaves nothing of the
+migration it failed in. Run the SQLite script with a tool that stops at the first
+error (`sqlite3 -bail`), because one that keeps going still reaches the `COMMIT`.
 `SqliteMigrator` is the same API without `async`.
+
+A component's schema version is the number of its migrations a database has
+applied, and each release works with exactly one version per component.
+`status` reports both, with the time each migration was applied:
+
+```rust
+for schema in migrator.status().await? {
+    println!("{}: version {} of {}", schema.relations, schema.version(), schema.target_version());
+    for migration in &schema.migrations {
+        println!("  {} {:?}", migration.name, migration.applied_at);
+    }
+}
+```
+
+`verify` checks that every component is at the version the release works with
+and changes nothing. It returns `Error::Config` when a migration is pending, so
+an application whose schema is migrated by a separate step can refuse to start,
+or report not ready, until that step has run:
+
+```rust
+migrator.verify().await?;
+let writer = PgWriter::new(pool.clone()); // `new` does not migrate
+```
 
 `PgDatabaseConfig` exposes only `{ max_connections: u32 }`:
 

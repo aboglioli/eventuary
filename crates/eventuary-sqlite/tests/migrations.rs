@@ -1,6 +1,7 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use chrono::{Duration, Utc};
 use rusqlite::Connection;
 
 use eventuary_core::Error;
@@ -258,4 +259,71 @@ fn connect_replaces_the_index_names_of_an_earlier_release() {
     connect_writer(&conn);
 
     assert_eq!(index_names(&conn.lock().unwrap(), "events"), current);
+}
+
+#[test]
+fn verify_rejects_a_database_that_is_behind_and_leaves_it_as_it_was() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    let migrator = migrator(&conn);
+    let before = schema_version(&conn.lock().unwrap());
+
+    let error = migrator.verify().unwrap_err();
+
+    assert!(
+        matches!(&error, Error::Config(message)
+            if message.contains("events is at schema version 0 and this release needs 1")),
+        "{error}"
+    );
+    assert_eq!(schema_version(&conn.lock().unwrap()), before);
+
+    migrator.run().unwrap();
+
+    migrator.verify().unwrap();
+}
+
+#[test]
+fn status_reports_the_schema_version_and_when_each_migration_was_applied() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    let schema = SqliteWriter::schema(&SqliteWriterConfig::default());
+    let before = schema.status(&conn.lock().unwrap()).unwrap();
+    assert_eq!((before.version(), before.target_version()), (0, 1));
+    assert!(before.migrations[0].applied_at.is_none());
+    let started = Utc::now();
+
+    schema.apply(&conn.lock().unwrap()).unwrap();
+
+    let after = schema.status(&conn.lock().unwrap()).unwrap();
+    assert_eq!(after.version(), schema.version());
+    assert!(after.is_current());
+    let applied_at = after.migrations[0].applied_at.unwrap();
+    assert!(
+        applied_at >= started - Duration::seconds(5)
+            && applied_at <= Utc::now() + Duration::seconds(5),
+        "applied at {applied_at}"
+    );
+}
+
+#[test]
+fn a_pending_script_that_fails_applies_nothing() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    let schema = SqliteWriter::schema(&SqliteWriterConfig::default());
+    let script = schema.pending_sql(&conn.lock().unwrap()).unwrap();
+    let recorded = "VALUES ('events', '0001_init'";
+    assert_eq!(script.matches(recorded).count(), 1);
+    let failing = script.replace(recorded, "VALUES (no_such_column, '0001_init'");
+
+    {
+        let guard = conn.lock().unwrap();
+        guard
+            .execute_batch(&failing)
+            .expect_err("the script stops at the broken ledger row");
+        guard.execute_batch("ROLLBACK").unwrap();
+        let tables: i64 = guard
+            .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
+
+    connect_writer(&conn);
+    schema.verify(&conn.lock().unwrap()).unwrap();
 }

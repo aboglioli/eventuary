@@ -479,3 +479,87 @@ async fn connect_renames_the_indexes_a_0_3_0_event_log_keeps_instead_of_building
         names(indexes_of(&fresh, "audit_events").await)
     );
 }
+
+#[tokio::test]
+async fn verify_rejects_a_database_that_is_behind_and_leaves_it_as_it_was() {
+    let (_container, pool) = start_postgres().await;
+    let migrator = migrator(&pool);
+
+    let error = migrator.verify().await.unwrap_err();
+
+    assert!(
+        matches!(&error, Error::Config(message)
+            if message.contains("events is at schema version 0 and this release needs 4")),
+        "{error}"
+    );
+    let events_exists: bool = sqlx::query_scalar("SELECT to_regclass('events') IS NOT NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!events_exists);
+
+    migrator.run().await.unwrap();
+
+    migrator.verify().await.unwrap();
+}
+
+#[tokio::test]
+async fn status_reports_the_schema_version_and_when_each_migration_was_applied() {
+    let (_container, pool) = start_postgres().await;
+    let schema = PgWriter::schema(&PgWriterConfig::default());
+    let before = schema.status(&pool).await.unwrap();
+    assert_eq!((before.version(), before.target_version()), (0, 4));
+    assert!(before.migrations.iter().all(|m| m.applied_at.is_none()));
+    let started: chrono::DateTime<chrono::Utc> =
+        chrono::DateTime::from_timestamp_micros(chrono::Utc::now().timestamp_micros()).unwrap();
+
+    schema.apply(&pool).await.unwrap();
+
+    let after = schema.status(&pool).await.unwrap();
+    assert_eq!(after.version(), schema.version());
+    assert!(after.is_current());
+    for migration in &after.migrations {
+        let applied_at = migration
+            .applied_at
+            .expect("an applied migration has a time");
+        assert!(
+            applied_at >= started - chrono::Duration::seconds(5)
+                && applied_at <= chrono::Utc::now() + chrono::Duration::seconds(5),
+            "{} applied at {applied_at}",
+            migration.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pending_script_that_fails_keeps_the_migrations_before_it_and_nothing_of_the_failing_one()
+{
+    let (_container, pool) = start_postgres().await;
+    let schema = PgWriter::schema(&PgWriterConfig::default());
+    let script = schema.pending_sql(&pool).await.unwrap();
+    let recorded = "VALUES ('events', '0002_transaction_order'";
+    assert_eq!(script.matches(recorded).count(), 1);
+    let failing = script.replace(recorded, "VALUES (no_such_column, '0002_transaction_order'");
+
+    let mut conn = pool.acquire().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(failing))
+        .execute(&mut *conn)
+        .await
+        .expect_err("the script stops at the broken ledger row");
+    sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+
+    let status = schema.status(&pool).await.unwrap();
+    assert_eq!(status.version(), 1);
+    let has_tx_id: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+         WHERE table_name = 'events' AND column_name = 'tx_id')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!has_tx_id);
+
+    schema.apply(&pool).await.unwrap();
+    schema.verify(&pool).await.unwrap();
+}

@@ -24,6 +24,12 @@ this check.
   components you list, print them as a script together with their ledger rows,
   or apply them. Every SQL component has a `schema(config)` function that
   returns its migrations for the configured relation names.
+- `PgMigrator::verify` and `SqliteMigrator::verify` (and `verify` on a single
+  component's schema) check that the database is at the schema version the
+  release works with and change nothing. They return `Error::Config` when a
+  migration is pending. `SchemaStatus::version` and `target_version` report the
+  two versions, and `MigrationStatus::applied_at` reports when a migration was
+  applied.
 - The ledger keeps a checksum of each applied migration. `connect` returns
   `Error::Config` when an applied migration's file has changed, when the ledger
   skips a migration, or when it lists one the running release does not know.
@@ -44,6 +50,11 @@ this check.
   existing indexes without rebuilding them; SQLite drops the old names and
   builds the indexes again, which takes time on a large file. A PostgreSQL index
   name over 63 bytes is rejected with `Error::Config`.
+
+- The script `pending_sql` returns now runs in transactions, like `run` does: one
+  per migration on PostgreSQL, one for the whole script on SQLite. Applied by
+  hand, a script that failed part of the way could leave half a migration behind
+  with no ledger row.
 
 - `PgReader` returns `Error::Config` when the event log holds transaction ids the
   cluster has not reached, which happens after a dump is restored into another
