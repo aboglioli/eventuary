@@ -327,3 +327,55 @@ fn a_pending_script_that_fails_applies_nothing() {
     connect_writer(&conn);
     schema.verify(&conn.lock().unwrap()).unwrap();
 }
+
+#[test]
+fn connect_reads_a_ledger_row_stamped_with_current_timestamp() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    connect_writer(&conn);
+    for stamp in [
+        "CURRENT_TIMESTAMP",
+        "datetime('now')",
+        "datetime('now', 'subsec')",
+    ] {
+        conn.lock()
+            .unwrap()
+            .execute(
+                &format!("UPDATE eventuary_migrations SET applied_at = {stamp}"),
+                [],
+            )
+            .unwrap();
+
+        connect_writer(&conn);
+
+        let status = SqliteWriter::schema(&SqliteWriterConfig::default())
+            .status(&conn.lock().unwrap())
+            .unwrap();
+        let applied_at = status.migrations[0].applied_at.expect(stamp);
+        assert!(
+            (Utc::now() - applied_at).abs() < Duration::seconds(5),
+            "{stamp}"
+        );
+    }
+}
+
+#[test]
+fn connect_rejects_a_ledger_row_whose_time_cannot_be_read() {
+    let conn = SqliteDatabase::open_in_memory().unwrap().conn();
+    connect_writer(&conn);
+    conn.lock()
+        .unwrap()
+        .execute(
+            "UPDATE eventuary_migrations SET applied_at = 'yesterday'",
+            [],
+        )
+        .unwrap();
+
+    let error = SqliteWriter::connect(Arc::clone(&conn), SqliteWriterConfig::default())
+        .err()
+        .expect("an unreadable time is reported");
+
+    assert!(
+        matches!(&error, Error::Store(message) if message.contains("applied_at yesterday")),
+        "{error}"
+    );
+}

@@ -7,6 +7,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures::Stream;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -49,6 +50,51 @@ impl Blockage {
 
     pub fn held_back(&self) -> u64 {
         self.held_back
+    }
+}
+
+/// Shares one probe between the streams that watch the same source: a caller gets
+/// the last answer when it is younger than `max_age`, and otherwise asks the inner
+/// probe while the others wait for that answer. A failed probe is not kept.
+///
+/// Clone it into every [`StallDetectorReader`] over the source, so that many open
+/// streams cost one query per `max_age` instead of one each.
+#[derive(Clone)]
+pub struct CachedStallProbe<B> {
+    inner: B,
+    max_age: Duration,
+    last: Arc<Mutex<Option<Answer>>>,
+}
+
+struct Answer {
+    asked_at: Instant,
+    blockage: Option<Blockage>,
+}
+
+impl<B> CachedStallProbe<B> {
+    pub fn new(inner: B, max_age: Duration) -> Self {
+        Self {
+            inner,
+            max_age,
+            last: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+impl<B: StallProbe> StallProbe for CachedStallProbe<B> {
+    async fn blockage(&self) -> Result<Option<Blockage>> {
+        let mut last = self.last.lock().await;
+        if let Some(answer) = last.as_ref()
+            && answer.asked_at.elapsed() < self.max_age
+        {
+            return Ok(answer.blockage.clone());
+        }
+        let blockage = self.inner.blockage().await?;
+        *last = Some(Answer {
+            asked_at: Instant::now(),
+            blockage: blockage.clone(),
+        });
+        Ok(blockage)
     }
 }
 
@@ -318,7 +364,8 @@ async fn watch<B, H>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::AtomicUsize;
 
     use futures::StreamExt;
     use tokio::sync::mpsc;
@@ -335,7 +382,7 @@ mod tests {
     type Item = Result<Message<NoopAcker, NoCursor>>;
 
     struct ChannelReader {
-        items: Mutex<Option<mpsc::Receiver<Item>>>,
+        items: StdMutex<Option<mpsc::Receiver<Item>>>,
     }
 
     impl Reader for ChannelReader {
@@ -352,8 +399,9 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct ScriptedProbe {
-        blockage: Arc<Mutex<Option<Blockage>>>,
-        is_failing: Arc<Mutex<bool>>,
+        blockage: Arc<StdMutex<Option<Blockage>>>,
+        is_failing: Arc<StdMutex<bool>>,
+        asked: Arc<AtomicUsize>,
     }
 
     impl ScriptedProbe {
@@ -364,6 +412,7 @@ mod tests {
 
     impl StallProbe for ScriptedProbe {
         async fn blockage(&self) -> Result<Option<Blockage>> {
+            self.asked.fetch_add(1, Ordering::Relaxed);
             if *self.is_failing.lock().unwrap() {
                 return Err(Error::Store("probe down".to_owned()));
             }
@@ -442,7 +491,7 @@ mod tests {
         let probe = ScriptedProbe::default();
         let reader = StallDetectorReader::with_config(
             ChannelReader {
-                items: Mutex::new(Some(receiver)),
+                items: StdMutex::new(Some(receiver)),
             },
             probe.clone(),
             Reports(sender),
@@ -552,6 +601,38 @@ mod tests {
 
         let closed = timeout(PATIENCE, async { while reports.recv().await.is_some() {} }).await;
         assert!(closed.is_ok(), "the detector kept running after the stream");
+    }
+
+    #[tokio::test]
+    async fn a_cached_probe_asks_once_for_every_clone_until_the_answer_is_old() {
+        let probe = ScriptedProbe::default();
+        probe.set(Some(Blockage::new("horizon 7", 1)));
+        let cached = CachedStallProbe::new(probe.clone(), Duration::from_millis(50));
+        let other = cached.clone();
+
+        let (first, second) = tokio::join!(cached.blockage(), other.blockage());
+        assert_eq!(first.unwrap(), Some(Blockage::new("horizon 7", 1)));
+        assert_eq!(second.unwrap(), Some(Blockage::new("horizon 7", 1)));
+        assert_eq!(probe.asked.load(Ordering::Relaxed), 1);
+
+        probe.set(None);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        assert_eq!(other.blockage().await.unwrap(), None);
+        assert_eq!(probe.asked.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn a_cached_probe_does_not_keep_a_failure() {
+        let probe = ScriptedProbe::default();
+        let cached = CachedStallProbe::new(probe.clone(), Duration::from_secs(60));
+        *probe.is_failing.lock().unwrap() = true;
+        assert!(cached.blockage().await.is_err());
+
+        *probe.is_failing.lock().unwrap() = false;
+
+        assert_eq!(cached.blockage().await.unwrap(), None);
+        assert_eq!(probe.asked.load(Ordering::Relaxed), 2);
     }
 
     #[test]

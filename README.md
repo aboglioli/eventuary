@@ -689,6 +689,14 @@ the held events reports the stall too. It runs one indexed query per check and
 counts at most 10,000 held events. Put the detector directly around the source
 reader, under `CheckpointReader` or `PartitionedReader`.
 
+Each open stream asks its probe on its own. When several readers watch the same
+log, wrap the probe in `CachedStallProbe` and clone it into each of them, so they
+share one query per interval:
+
+```rust,ignore
+let probe = CachedStallProbe::new(PgStallProbe::new(pool.clone(), &reader_config), Duration::from_secs(10));
+```
+
 ## Partitioned Readers
 
 Default partitioning hashes `Event::key()` with FNV-1a. Because `key` is required, all default reader and writer partitioning paths are deterministic by stream/entity identity. Use custom `PartitionKeyResolver` implementations when partitioning by organization, topic, namespace, metadata, or a composite key.
