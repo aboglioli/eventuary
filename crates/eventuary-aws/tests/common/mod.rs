@@ -12,7 +12,7 @@ use testcontainers::{ContainerAsync, GenericImage};
 use eventuary_core::{Event, Payload, SerializedEvent};
 
 pub(crate) const EMULATOR_IMAGE: &str = "floci/floci";
-pub(crate) const EMULATOR_TAG: &str = "2.1.0";
+pub(crate) const EMULATOR_TAG: &str = "2.7.0";
 pub(crate) const EMULATOR_PORT: u16 = 4566;
 
 pub(crate) struct AwsEmulator {

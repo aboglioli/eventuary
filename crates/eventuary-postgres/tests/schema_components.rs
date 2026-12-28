@@ -10,7 +10,7 @@ use eventuary_postgres::reader::PgCursor;
 use eventuary_postgres::writer::{PgWriter, PgWriterConfig};
 
 async fn start_postgres() -> (ContainerAsync<GenericImage>, PgPool, String) {
-    let container = GenericImage::new("postgres", "18-alpine")
+    let container = GenericImage::new("postgres", "19-alpine")
         .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr(
             "database system is ready to accept connections",
