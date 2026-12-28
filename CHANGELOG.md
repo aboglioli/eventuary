@@ -6,7 +6,11 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-23
+## [0.4.0] - 2026-12-28
+
+**PostgreSQL 13 or newer is required.** The reader and the migration
+`0002_transaction_order` use `pg_current_xact_id` and `pg_snapshot_xmin`, which
+PostgreSQL 12 does not have: there, the first `connect` fails at that migration.
 
 **Upgrading a PostgreSQL event log from 0.3.0:** stop every reader of the earlier
 release first. It stores cursors without `tx_id`, and a new reader that resumes

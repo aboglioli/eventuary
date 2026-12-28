@@ -417,7 +417,7 @@ Ack semantics are backend-specific:
 | Backend | ack | nack |
 |---------|-----|------|
 | memory | no-op (`NoopAcker`) | no-op |
-| sqlite/postgres source | advance the in-memory buffered-batch cursor; on nack, re-emit the same row at next poll | re-emit at next poll |
+| sqlite/postgres source | advance the in-memory cursor of the active stream | re-send the same row at once, then wait for it to be settled |
 | aws (sqs) | `BatchedAcker` -> `SqsFlusher` -> `DeleteMessageBatch` | no-op; visibility timeout redelivers |
 | kafka | `BatchedAcker` -> `KafkaFlusher` -> `consumer.commit` with highest contiguous offset per partition | no-op; offset left uncommitted, redelivered after rebalance/restart |
 
@@ -814,6 +814,8 @@ Columns follow one order in every table: identity and keys first, then the conte
 
 ### postgres
 
+- PostgreSQL 13 or newer: `pg_current_xact_id` and `pg_snapshot_xmin` (reader,
+  `0002_transaction_order`) first appeared in 13.
 - `sqlx` with `runtime-tokio`. `pgvector` not required (that's an orchy concern).
 - `PgWriter::write_all_with` inserts a chunk of up to 1,000 events with one
   `unnest` statement (one array per column, so the parameter count is constant
@@ -857,7 +859,7 @@ Columns follow one order in every table: identity and keys first, then the conte
   persists the full inner cursor as JSON (typically `PgCursor` for a raw
   source reader, or `PartitionedCursor<PgCursor>` when composed under a
   `PartitionedReader`), keyed by `(consumer_group_id, stream_id,
-  cursor_id)` where `cursor_id` is `JSONB` (the serialized `CursorId`:
+  cursor_id)` where `cursor_id` is `TEXT` (the serialized `CursorId`:
   `"global"` or `"partition:{count}:{id}"`).
 - `PgReaderConfig`, `PgWriterConfig`, and `PgCheckpointStoreConfig` all
   support validated simple or schema-qualified relation names.
@@ -877,7 +879,7 @@ Columns follow one order in every table: identity and keys first, then the conte
   methods called with the writer's pool.
 - Store implementations: `PgMultiplexerStore`, `PgBufferStore`,
   `PgDedupeStore`, `PgWatermarkStore`, and `PgCheckpointStore`.
-- Integration tests use `testcontainers` with `postgres:18-alpine`.
+- Integration tests use `testcontainers` with `postgres:19-alpine`.
 - Default SQL writers leave partition columns `NULL`; raw readers with
   `PartitionSelection::All` tolerate those rows with a synthetic `(0, 1)`
   cursor partition. Partition-filtered reads (`One` / `Many`),

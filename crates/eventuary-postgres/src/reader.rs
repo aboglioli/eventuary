@@ -445,7 +445,8 @@ impl StartResolver<PgSubscription, PgCursor> for PgStartResolver {
 /// because a transaction older than the one that wrote them is still running.
 ///
 /// The cause names that transaction. While a stall lasts, this finds its session:
-/// `SELECT pid, usename, xact_start, state, query FROM pg_stat_activity WHERE backend_xid = '<id>'`.
+/// `SELECT pid, usename, xact_start, state, query FROM pg_stat_activity WHERE backend_xid::text::bigint = <id> % 4294967296`
+/// (`backend_xid` holds the low 32 bits of the id).
 /// The probe looks at the whole event log, not at one subscription, and counts at most
 /// 10,000 held events.
 #[derive(Clone)]
