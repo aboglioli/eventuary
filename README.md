@@ -24,8 +24,8 @@ features they need. No backend is enabled by default.
 eventuary = { version = "0.4.0", features = ["postgres"] }
 ```
 
-Eventuary requires **Rust 1.89** or newer: `eventuary-fs` locks partitions with
-`std::fs::File::lock`, stabilised in that release.
+Eventuary requires **Rust 1.101** or newer, the stable release it is built and
+tested with.
 
 | Feature | Module | Backend crate |
 |---------|--------|---------------|

@@ -103,8 +103,16 @@ this check.
   (`0002_checkpoint_tx_id`). The first `connect` after the upgrade adds the
   columns under a brief exclusive lock, then builds the indexes, which blocks
   writes but not reads while it runs on a large existing table.
-- Every published crate declares `rust-version = "1.89"`, so an older toolchain
-  reports the requirement instead of a compile error.
+- **Breaking:** the minimum Rust version is 1.101 (`rust-version`), up from
+  1.89. The AWS SDK releases this one depends on need 1.94.1.
+- Dependencies are upgraded: `rusqlite` 0.43, `rdkafka` 0.40, `sqlx` 0.9.1,
+  `aws-sdk-sqs` 1.127, `aws-sdk-sns` 1.129 and `aws-config` 1.15.
+  `rusqlite` 0.44 is not used yet because `sqlx` 0.9.1 cannot share its
+  `libsqlite3-sys`.
+- **Breaking:** the `integration-tests` feature of `eventuary-postgres`,
+  `eventuary-aws` and `eventuary-kafka` is removed. It enabled `testcontainers`
+  and nothing used it. `eventuary-aws` no longer depends on `aws-config`; build
+  the SDK clients with your own copy.
 - `PgWriter::write_all_with` sends one `INSERT ... SELECT FROM unnest(...)` per
   chunk of up to 1,000 events instead of one statement per event, so a batch
   costs a round trip per chunk. Sequences are assigned in slice order, and the

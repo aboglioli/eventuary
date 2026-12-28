@@ -39,8 +39,10 @@ feature flag. Typical consumers add a single line to their `Cargo.toml`:
 eventuary = { version = "0.4.0", features = ["postgres"] }
 ```
 
-The workspace sets `rust-version = "1.89"`; `eventuary-fs` locks partitions with
-`std::fs::File::lock`, stabilised in that release.
+The workspace sets `rust-version = "1.101"`, the stable release it is built and
+tested with. The AWS SDK alone needs 1.94.1 and `eventuary-fs` needs 1.89 for
+`std::fs::File::lock`; the workspace follows the latest stable instead of the
+lowest release that compiles.
 
 …and import `eventuary::Event`, `eventuary::postgres::reader::PgReader`, etc.
 without ever depending on the sub-crates directly.
