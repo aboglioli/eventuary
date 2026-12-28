@@ -150,9 +150,10 @@ struct CursorState {
 impl Acker for SqliteCursorAcker {
     async fn ack(&self) -> Result<()> {
         let mut state = self.state.lock().await;
-        if self.sequence > state.last_acked {
-            state.last_acked = self.sequence;
+        if self.sequence <= state.last_acked {
+            return Ok(());
         }
+        state.last_acked = self.sequence;
         state.pending_nack = false;
         self.notify.notify_waiters();
         Ok(())
@@ -160,6 +161,9 @@ impl Acker for SqliteCursorAcker {
 
     async fn nack(&self) -> Result<()> {
         let mut state = self.state.lock().await;
+        if self.sequence <= state.last_acked {
+            return Ok(());
+        }
         state.pending_nack = true;
         self.notify.notify_waiters();
         Ok(())

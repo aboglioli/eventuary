@@ -776,3 +776,37 @@ async fn postgres_reader_limit_counts_a_redelivered_event_once_and_ends_at_the_l
     second.ack().await.unwrap();
     assert!(next().await.is_none());
 }
+
+#[tokio::test]
+async fn postgres_reader_ignores_a_nack_for_an_event_it_already_acked() {
+    let (_c, pool) = start_postgres().await;
+    let writer = make_writer(pool.clone());
+    for key in ["k0", "k1"] {
+        writer
+            .write(&ev("acme", "/x", "thing.happened", key))
+            .await
+            .unwrap();
+    }
+
+    let reader = PgReader::new(pool, fast_config());
+    let mut stream = reader.read(sub_for("acme")).await.unwrap();
+
+    let first = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream answers in time")
+        .expect("the first event")
+        .unwrap();
+    first.ack().await.unwrap();
+    let second = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream answers in time")
+        .expect("the second event")
+        .unwrap();
+    assert_eq!(second.event().key().as_str(), "k1");
+    first.nack().await.unwrap();
+    let redelivery = timeout(Duration::from_millis(300), stream.next()).await;
+    assert!(
+        redelivery.is_err(),
+        "a nack for an acked event redelivered the event in flight"
+    );
+}

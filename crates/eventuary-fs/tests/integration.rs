@@ -892,3 +892,35 @@ async fn limit_counts_a_redelivered_event_once_and_ends_at_the_last_ack() {
     second.ack().await.unwrap();
     assert!(next().await.is_none());
 }
+
+#[tokio::test]
+async fn ignores_a_nack_for_an_event_it_already_acked() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = FsWriter::open(dir.path(), FsWriterConfig::default()).unwrap();
+    for key in ["k0", "k1"] {
+        writer.write(&ev("order.created", key)).await.unwrap();
+    }
+    writer.sync().await.unwrap();
+
+    let reader = FsReader::open(dir.path(), fast()).unwrap();
+    let mut stream = reader.read(FsSubscription::earliest()).await.unwrap();
+
+    let first = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream answers in time")
+        .expect("the first event")
+        .unwrap();
+    first.ack().await.unwrap();
+    let second = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream answers in time")
+        .expect("the second event")
+        .unwrap();
+    assert_eq!(second.event().key().as_str(), "k1");
+    first.nack().await.unwrap();
+    let redelivery = timeout(Duration::from_millis(300), stream.next()).await;
+    assert!(
+        redelivery.is_err(),
+        "a nack for an acked event redelivered the event in flight"
+    );
+}

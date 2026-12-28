@@ -85,6 +85,9 @@ this check.
   it to be settled. They used to send it again without waiting, until one of the
   copies was acked. They also no longer miss an ack or nack that arrives between
   two checks of the cursor state, which left the stream waiting forever.
+  `PgReader`, `SqliteReader` and `FsReader` ignore an ack or nack for an event
+  that is already acked, which used to resend the next event while it was still
+  being handled.
 
 - `PgReader` no longer skips an event whose transaction commits after a
   transaction with a higher `sequence`. Rows record the id of the transaction

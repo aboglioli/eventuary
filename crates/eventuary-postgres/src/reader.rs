@@ -215,9 +215,10 @@ impl PgCursorAcker {
 impl Acker for PgCursorAcker {
     async fn ack(&self) -> Result<()> {
         let mut state = self.state.lock().await;
-        if self.position > state.last_acked {
-            state.last_acked = self.position;
+        if self.position <= state.last_acked {
+            return Ok(());
         }
+        state.last_acked = self.position;
         state.pending_nack = false;
         self.notify.notify_waiters();
         Ok(())
@@ -225,6 +226,9 @@ impl Acker for PgCursorAcker {
 
     async fn nack(&self) -> Result<()> {
         let mut state = self.state.lock().await;
+        if self.position <= state.last_acked {
+            return Ok(());
+        }
         state.pending_nack = true;
         self.notify.notify_waiters();
         Ok(())
