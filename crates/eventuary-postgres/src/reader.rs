@@ -573,27 +573,31 @@ async fn resolve_initial_position(
             None,
         )),
         StartFrom::Timestamp(ts) => {
-            let sql = match organization {
-                Some(_) => format!(
-                    "SELECT tx_id, sequence FROM {events_relation} \
-                     WHERE organization = $1 AND timestamp >= $2::timestamptz \
-                     ORDER BY tx_id, sequence LIMIT 1",
-                ),
-                None => format!(
-                    "SELECT tx_id, sequence FROM {events_relation} \
-                     WHERE timestamp >= $1::timestamptz \
-                     ORDER BY tx_id, sequence LIMIT 1",
-                ),
+            let organization_filter = match organization {
+                Some(_) => "organization = $1 AND timestamp >= $2::timestamptz",
+                None => "timestamp >= $1::timestamptz",
             };
+            let sql = format!(
+                "SELECT snapshot.horizon, earliest.tx_id, earliest.sequence \
+                 FROM (SELECT {SAFE_TX_HORIZON_SQL} AS horizon) snapshot \
+                 LEFT JOIN LATERAL (\
+                     SELECT tx_id, sequence FROM {events_relation} \
+                     WHERE {organization_filter} \
+                     ORDER BY tx_id, sequence LIMIT 1\
+                 ) earliest ON true",
+            );
             let mut q = sqlx::query(AssertSqlSafe(sql));
             if let Some(organization) = organization {
                 q = q.bind(organization.to_owned());
             }
             q = q.bind(ts.to_rfc3339());
-            let row = q.fetch_optional(pool).await.map_err(store)?;
-            let position = row.map_or(StreamPosition::BEFORE_FIRST, |row| {
-                StreamPosition::new(row.get("tx_id"), row.get::<i64, _>("sequence") - 1)
-            });
+            let row = q.fetch_one(pool).await.map_err(store)?;
+            let horizon: i64 = row.get("horizon");
+            let position = match row.get::<Option<i64>, _>("tx_id") {
+                None => StreamPosition::BEFORE_FIRST,
+                Some(tx_id) if tx_id >= horizon => StreamPosition::new(horizon - 1, i64::MAX),
+                Some(tx_id) => StreamPosition::new(tx_id, row.get::<i64, _>("sequence") - 1),
+            };
             Ok((position, Some(ts)))
         }
     }

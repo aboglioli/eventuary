@@ -91,7 +91,8 @@ this check.
   that wrote them (`tx_id`, migration `0002_transaction_order`); the reader
   orders by `(tx_id, sequence)` and only returns rows whose transaction has
   finished. A long-running transaction in the cluster delays delivery until it
-  ends.
+  ends. A `StartFrom::Timestamp` start, and the first checkpoint
+  `PgStartResolver` seeds from it, stays below the transactions still running.
 
 ### Changed
 
