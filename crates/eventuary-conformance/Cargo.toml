@@ -10,13 +10,5 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[dependencies]
-eventuary-core = { workspace = true }
-chrono.workspace = true
-futures.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-tracing.workspace = true
-uuid.workspace = true
-
 [lints]
 workspace = true

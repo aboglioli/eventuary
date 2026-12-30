@@ -178,10 +178,10 @@ impl AckState {
 impl Acker for FsCursorAcker {
     async fn ack(&self) -> Result<()> {
         let mut state = self.state.lock().await;
-        let entry = state.last_acked.entry(self.partition_id).or_default();
-        if self.offset >= *entry {
-            *entry = self.offset;
+        if state.acked(self.partition_id, self.offset) {
+            return Ok(());
         }
+        state.last_acked.insert(self.partition_id, self.offset);
         state.pending_nack = false;
         self.notify.notify_waiters();
         Ok(())
@@ -189,6 +189,9 @@ impl Acker for FsCursorAcker {
 
     async fn nack(&self) -> Result<()> {
         let mut state = self.state.lock().await;
+        if state.acked(self.partition_id, self.offset) {
+            return Ok(());
+        }
         state.pending_nack = true;
         self.notify.notify_waiters();
         Ok(())

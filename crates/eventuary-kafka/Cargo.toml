@@ -10,10 +10,6 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-[features]
-default = []
-integration-tests = ["dep:testcontainers"]
-
 [dependencies]
 eventuary-core = { workspace = true }
 chrono.workspace = true
@@ -25,7 +21,6 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-testcontainers = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

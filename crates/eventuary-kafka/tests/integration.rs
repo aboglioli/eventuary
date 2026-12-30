@@ -19,7 +19,7 @@ use eventuary_kafka::reader::{KafkaReader, KafkaReaderConfig};
 use eventuary_kafka::writer::KafkaWriter;
 
 const KAFKA_IMAGE: &str = "confluentinc/cp-kafka";
-const KAFKA_TAG: &str = "7.6.0";
+const KAFKA_TAG: &str = "8.4.1";
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")

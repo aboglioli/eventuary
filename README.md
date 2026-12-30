@@ -24,8 +24,8 @@ features they need. No backend is enabled by default.
 eventuary = { version = "0.4.0", features = ["postgres"] }
 ```
 
-Eventuary requires **Rust 1.89** or newer: `eventuary-fs` locks partitions with
-`std::fs::File::lock`, stabilised in that release.
+Eventuary requires **Rust 1.101** or newer, the stable release it is built and
+tested with.
 
 | Feature | Module | Backend crate |
 |---------|--------|---------------|
@@ -682,7 +682,8 @@ which logs a `tracing` warning with the cause, the number of held events and how
 long they have been held. Implement `StallHooks` to raise a metric or an alert
 instead. The Postgres cause is `transaction <id> is still running`; find its
 session with
-`SELECT pid, usename, xact_start, state, query FROM pg_stat_activity WHERE backend_xid = '<id>'`.
+`SELECT pid, usename, xact_start, state, query FROM pg_stat_activity WHERE backend_xid::text::bigint = <id> % 4294967296`
+(`backend_xid` holds the low 32 bits of the id).
 
 The probe looks at the whole event log, so a reader whose filter matches none of
 the held events reports the stall too. It runs one indexed query per check and
@@ -1334,7 +1335,9 @@ for schema in migrator.status().await? {
 `verify` checks that every component is at the version the release works with
 and changes nothing. It returns `Error::Config` when a migration is pending, so
 an application whose schema is migrated by a separate step can refuse to start,
-or report not ready, until that step has run:
+or report not ready, until that step has run. A schema built from `schema_sql`
+has no ledger rows, so `verify` reports it at version 0 until `connect`,
+`prepare_schema` or `run` records it:
 
 ```rust
 migrator.verify().await?;
@@ -1432,6 +1435,8 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
 
 ### postgres
 
+- Requires PostgreSQL 13 or newer: the reader and migration
+  `0002_transaction_order` use `pg_current_xact_id` and `pg_snapshot_xmin`.
 - Uses `sqlx` with `runtime-tokio` and Postgres support.
 - `PgReader` polls the configured events relation in `(tx_id, sequence)` order
   and pushes organization, namespace, topic, `EventFilter::keys` and
@@ -1503,7 +1508,7 @@ let db = PgDatabase::connect_with_config(database_url, PgDatabaseConfig {
   else. `write_all_with` is all-or-nothing on its own as well: it opens a
   transaction on a pool or connection and a savepoint inside a transaction, so a
   failed batch writes nothing and leaves the caller's transaction usable.
-- Integration tests use `postgres:18-alpine` through `testcontainers`.
+- Integration tests use `postgres:19-alpine` through `testcontainers`.
 
 ### aws
 

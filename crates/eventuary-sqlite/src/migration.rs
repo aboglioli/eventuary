@@ -145,7 +145,8 @@ impl SqliteSchema {
     }
 
     /// Every migration as one script, for a schema that is managed outside of Eventuary.
-    /// It does not touch the ledger.
+    /// It does not touch the ledger, so [`verify`](Self::verify) reports a database built
+    /// from it at version 0 until [`apply`](Self::apply) records the migrations.
     pub fn sql(&self) -> String {
         let mut sql = String::new();
         for migration in &self.migrations {

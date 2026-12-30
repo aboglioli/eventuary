@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use chrono::{TimeDelta, Utc};
 use futures::{Stream, StreamExt};
 use sqlx::PgPool;
 use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -22,7 +23,7 @@ const QUIET: Duration = Duration::from_millis(600);
 const PATIENCE: Duration = Duration::from_secs(10);
 
 async fn start_postgres() -> (ContainerAsync<GenericImage>, PgPool) {
-    let container = GenericImage::new("postgres", "18-alpine")
+    let container = GenericImage::new("postgres", "19-alpine")
         .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr(
             "database system is ready to accept connections",
@@ -257,6 +258,25 @@ async fn latest_start_delivers_events_of_transactions_open_at_start() {
 
     let mut stream = reader(&pool)
         .read(subscription(StartFrom::Latest, StopAt::Never))
+        .await
+        .unwrap();
+    open.commit().await.unwrap();
+
+    assert_eq!(next_key(&mut stream).await, "open");
+    assert_eq!(next_key(&mut stream).await, "committed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timestamp_start_delivers_events_of_transactions_open_at_start() {
+    let (_c, pool) = start_postgres().await;
+    let writer = PgWriter::new(pool.clone());
+    let since = Utc::now() - TimeDelta::minutes(1);
+    let mut open = pool.begin().await.unwrap();
+    writer.write_with(&mut *open, &event("open")).await.unwrap();
+    writer.write(&event("committed")).await.unwrap();
+
+    let mut stream = reader(&pool)
+        .read(subscription(StartFrom::Timestamp(since), StopAt::Never))
         .await
         .unwrap();
     open.commit().await.unwrap();

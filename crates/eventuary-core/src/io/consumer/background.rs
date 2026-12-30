@@ -1,5 +1,6 @@
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -72,7 +73,7 @@ where
     }
 
     async fn run(self, cancel: CancellationToken, tracker: TaskTracker) -> Result<()> {
-        let mut stream = Box::pin(self.reader.read(self.subscription).await?);
+        let mut stream = pin!(self.reader.read(self.subscription).await?);
         let handler = Arc::clone(&self.handler);
         let timeout = self.handler_timeout;
         let concurrency = self.concurrency;

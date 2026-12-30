@@ -42,7 +42,7 @@ fn make_writer(pool: PgPool) -> PgWriter {
 }
 
 async fn start_postgres() -> (ContainerAsync<GenericImage>, PgPool) {
-    let container = GenericImage::new("postgres", "18-alpine")
+    let container = GenericImage::new("postgres", "19-alpine")
         .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr(
             "database system is ready to accept connections",
@@ -775,4 +775,38 @@ async fn postgres_reader_limit_counts_a_redelivered_event_once_and_ends_at_the_l
     assert_eq!(second.event().key().as_str(), "k1");
     second.ack().await.unwrap();
     assert!(next().await.is_none());
+}
+
+#[tokio::test]
+async fn postgres_reader_ignores_a_nack_for_an_event_it_already_acked() {
+    let (_c, pool) = start_postgres().await;
+    let writer = make_writer(pool.clone());
+    for key in ["k0", "k1"] {
+        writer
+            .write(&ev("acme", "/x", "thing.happened", key))
+            .await
+            .unwrap();
+    }
+
+    let reader = PgReader::new(pool, fast_config());
+    let mut stream = reader.read(sub_for("acme")).await.unwrap();
+
+    let first = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream answers in time")
+        .expect("the first event")
+        .unwrap();
+    first.ack().await.unwrap();
+    let second = timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream answers in time")
+        .expect("the second event")
+        .unwrap();
+    assert_eq!(second.event().key().as_str(), "k1");
+    first.nack().await.unwrap();
+    let redelivery = timeout(Duration::from_millis(300), stream.next()).await;
+    assert!(
+        redelivery.is_err(),
+        "a nack for an acked event redelivered the event in flight"
+    );
 }
