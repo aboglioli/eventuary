@@ -6,7 +6,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-28
+## [0.4.0] - 2026-12-29
 
 **PostgreSQL 13 or newer is required.** The reader and the migration
 `0002_transaction_order` use `pg_current_xact_id` and `pg_snapshot_xmin`, which
