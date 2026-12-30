@@ -1637,8 +1637,8 @@ Worth knowing when changing the codebase:
   Windows — the same syscalls `fs4` wrapped, and `std::fs::TryLockError`'s
   `WouldBlock`/`Error` split is the contention/failure distinction we need. That
   left `eventuary-fs` with a dependency it used for nothing else, so the crate now
-  has no dependency beyond `eventuary-core` and the workspace declares
-  `rust-version = "1.89"` to make the requirement explicit rather than accidental.
+  has no dependency beyond `eventuary-core`. The workspace's `rust-version` has since
+  risen to 1.101 for the AWS SDK; fs alone would still build on 1.89.
 - **Every lock acquisition has a deadline, which is what rules out deadlock.**
   `FileLock::acquire` polls `try_lock` until its deadline and then reports
   `Error::Contended`; nothing ever blocks on a lock indefinitely. One type serves
